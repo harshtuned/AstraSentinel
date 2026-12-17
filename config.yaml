@@ -1,0 +1,21 @@
+# AstraSentinel settings. Every script reads this file; no setting is hard-coded elsewhere.
+# Paths are relative to this file's folder (the repo root).
+# Write small floats with a decimal point (1.0e-8): PyYAML reads "1e-8" as a string.
+
+seed: 42
+
+paths:
+  data_dir: data                      # holds train/ and test/; read-only
+  labels_csv: labeled_anomalies.csv   # NASA's labels; read-only, committed
+
+data:
+  window: 250          # W: rows in one window; item i is the score for raw row t = i + W
+  val_fraction: 0.2    # the last 20% of training targets (in time order) are for validation
+  merge_p2: true       # P-2 has two overlapping label rows; merge them into one event [5300, 6575]
+  constant_tol: 1.0e-8 # a training column is constant when max - min < this (std can be non-zero from rounding)
+  scale_tol: 1.0e-6    # tolerance when checking whether column 0 spans [-1, 1] (values are rounded)
+  n_features:          # columns per file: column 0 is the sensor, the rest are 0/1 command flags
+    SMAP: 25
+    MSL: 55
+
+starter_channels: [A-4, P-1, T-1, C-1, D-14]

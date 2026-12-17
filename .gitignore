@@ -6,3 +6,4 @@ data/
 *.pt
 *.pth
 .env
+.pytest_cache/

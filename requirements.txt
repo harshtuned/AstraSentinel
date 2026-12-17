@@ -1,0 +1,9 @@
+# Packages installed in .venv (Python 3.11.9). Top-level packages only.
+# torch is the CPU build. On this laptop, install it with:
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+jupyter==1.1.1
+matplotlib==3.11.2
+numpy==2.4.6
+pytest==9.2.0
+PyYAML==6.0.5
+torch==2.15.0
