@@ -4,9 +4,14 @@
 
 seed: 42
 
-paths:
+paths:                                # inputs: each one must already exist
   data_dir: data                      # holds train/ and test/; read-only
   labels_csv: labeled_anomalies.csv   # NASA's labels; read-only, committed
+  nasa_results: tests/fixtures/2018-05-19_15.00.10.csv  # telemanom's published detections: a reference row only
+
+outputs:                              # folders the scripts write; created when needed
+  results_dir: results                # result tables (committed)
+  scores_dir: results/scores          # every model's validation and test scores (gitignored, reused later)
 
 data:
   window: 250          # W: rows in one window; item i is the score for raw row t = i + W
@@ -19,3 +24,20 @@ data:
     MSL: 55
 
 starter_channels: [A-4, P-1, T-1, C-1, D-14]
+
+threshold:
+  static:
+    percentile: 99     # threshold = max(99th percentile of validation scores, floor)
+    floor: 1.0e-6      # keeps a threshold above 0 when every validation score is 0
+    join_gap: 10       # flagged rows at most this many rows apart join into one range; no padding
+
+baselines:
+  pca:
+    variance: 0.95     # keep the smallest number of components that explains 95% of training variance
+  isolation_forest:    # scikit-learn's defaults, written out; random_state is the seed above
+    n_estimators: 100
+    max_samples: auto  # min(256, number of fit rows)
+    max_features: 1.0
+
+random_detector:       # uniform random scores through the same threshold and scoring
+  seeds: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]

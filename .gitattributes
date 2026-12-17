@@ -1,1 +1,3 @@
 *.pdf binary
+# Files copied from NASA's telemanom repo: keep their bytes (LF) exactly as downloaded.
+tests/fixtures/* -text

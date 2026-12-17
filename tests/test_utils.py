@@ -42,6 +42,33 @@ def test_config_paths_resolve_against_the_config_folder(tmp_path):
     assert cfg["paths"]["labels_csv"] == (folder / "labeled_anomalies.csv").resolve()
     assert cfg["paths"]["other_dir"] == elsewhere.resolve()
     assert all(path.is_absolute() for path in cfg["paths"].values())
+    assert "outputs" not in cfg  # optional section
+
+
+def test_config_outputs_resolve_against_the_config_folder(tmp_path):
+    folder = tmp_path / "project"
+    folder.mkdir()
+    config_file = folder / "config.yaml"
+    config_file.write_text(
+        "paths:\n  data_dir: data\noutputs:\n  results_dir: results\n  scores_dir: results/scores\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(config_file)
+    assert cfg["outputs"]["results_dir"] == (folder / "results").resolve()
+    assert cfg["outputs"]["scores_dir"] == (folder / "results" / "scores").resolve()
+    config_file.write_text("paths:\n  data_dir: data\noutputs: results\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="'outputs' must be a mapping"):
+        load_config(config_file)
+
+
+def test_phase4_settings():
+    cfg = load_config()
+    assert cfg["threshold"]["static"] == {"percentile": 99, "floor": 1e-6, "join_gap": 10}
+    assert isinstance(cfg["threshold"]["static"]["floor"], float)
+    assert cfg["baselines"]["pca"]["variance"] == 0.95
+    seeds = cfg["random_detector"]["seeds"]
+    assert len(seeds) == 20 and len(set(seeds)) == 20
+    assert all(isinstance(s, int) and not isinstance(s, bool) for s in seeds)
 
 
 def test_real_config_points_at_existing_files():

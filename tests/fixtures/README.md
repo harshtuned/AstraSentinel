@@ -13,9 +13,18 @@ Two files copied unchanged from NASA JPL's telemanom repository,
 `labeled_anomalies.csv` (82 rows, P-2 twice), with the ranges it predicted (`tp_sequences`,
 `fp_sequences`) and its own TP, FP and FN counts. `tests/test_evaluate.py` feeds those ranges
 through `src/evaluate.py` and checks that our scoring gives the same counts.
+`tests/test_reference.py` checks that `src/reference.py` reads it the same way.
 
-It is a reference for testing the scoring code only. No model, score, threshold or result in
-this project is built from it.
+It is used for two things only: testing the scoring code, and the "NASA reference" row of our
+results tables, where its ranges are scored with our own code next to our models. No model,
+score, threshold or setting in this project is built from it.
+
+Its `num_test_values` column is 260 less than the length of each test file: it counts the rows
+NASA's model scored (the first 250 rows fill the first input window, and the last 10 have no
+prediction).
+
+`.gitattributes` marks this folder `-text`, so Git never changes the line endings and the files
+keep the SHA-256 above on every system.
 
 Copyright (c) 2018, California Institute of Technology ("Caltech"). U.S. Government sponsorship
 acknowledged. Redistributed under the licence in `telemanom_LICENSE.txt`.

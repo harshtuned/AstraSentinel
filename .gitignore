@@ -7,3 +7,5 @@ data/
 *.pth
 .env
 .pytest_cache/
+# Saved model scores: large, rebuilt by the scripts
+results/scores/

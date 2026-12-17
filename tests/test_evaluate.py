@@ -1,9 +1,10 @@
-"""Tests for src/evaluate.py: event-level scoring.
+"""Tests for src/evaluate.py: event-level and row-level scoring.
 
 The small cases are worked out by hand. The reference tests feed NASA's published
 detections (telemanom run 2018-05-19_15.00.10, a copy in tests/fixtures/ with its
 licence) through our scoring and must give the totals stated below. If one of these
-fails, the code is wrong, not the number.
+fails, the code is wrong, not the number. This file parses the fixture itself, separately
+from src/reference.py, so the two parsers check each other.
 
 The labels file is found through config.yaml. The fixture sits next to this file.
 No test reads the data folder.
@@ -22,8 +23,11 @@ import pytest
 from src.dataset import Event, parse_labels
 from src.evaluate import (
     Counts,
+    RowCounts,
+    compute_row_scores,
     compute_scores,
     count_channel,
+    count_rows,
     f_beta,
     format_metric,
     sum_counts,
@@ -291,6 +295,142 @@ def test_error_messages_name_the_channel():
         count_channel([ev(100, 200)], [(5, 2)], N_ROWS, chan="A-4")
 
 
+# ---------------------------------------------------------------- row-level, small cases
+
+FIRST = 50  # first scored row in the hand-made row-level cases: rows 50..999, 950 rows
+
+
+def rows_of(true, predicted, n_rows=N_ROWS, first_row=FIRST):
+    c = count_rows([ev(s, e) for s, e in true], predicted, n_rows, first_row)
+    return c.tp, c.fp, c.fn, c.tn
+
+
+# (true events, predicted ranges, (TP, FP, FN, TN) rows). Ranges include both end rows.
+ROW_CASES = [
+    ([(100, 200)], [(150, 250)], (51, 50, 50, 799)),  # TP 150..200, FP 201..250, FN 100..149
+    ([(100, 200)], [], (0, 0, 101, 849)),  # no predictions
+    ([(100, 200)], [(100, 200)], (101, 0, 0, 849)),  # exact match
+    ([(100, 200)], [(201, 210)], (0, 10, 101, 839)),  # one row after the event: no shared row
+    ([(100, 200), (300, 400)], [(190, 310)], (22, 99, 180, 649)),  # 11 + 11 shared rows
+    ([], [(50, 999)], (0, 950, 0, 0)),  # no events, every scored row under alarm
+]
+
+
+@pytest.mark.parametrize("true, predicted, expected", ROW_CASES)
+def test_row_cases(true, predicted, expected):
+    assert rows_of(true, predicted) == expected
+    assert rows_of(true[::-1], predicted[::-1]) == expected
+    assert sum(expected) == N_ROWS - FIRST  # every scored row is counted exactly once
+
+
+def test_row_counts_match_a_row_mask():
+    # Compare the interval arithmetic with a plain boolean mask on many random cases.
+    rng = np.random.default_rng(0)
+
+    def random_ranges(k):
+        cuts = np.sort(rng.choice(np.arange(FIRST, N_ROWS), size=2 * k, replace=False))
+        return [(int(a), int(b)) for a, b in zip(cuts[::2], cuts[1::2])]
+
+    for _ in range(200):
+        true, predicted = random_ranges(rng.integers(0, 4)), random_ranges(rng.integers(0, 6))
+        t = np.zeros(N_ROWS, bool)
+        p = np.zeros(N_ROWS, bool)
+        for s, e in true:
+            t[s : e + 1] = True
+        for s, e in predicted:
+            p[s : e + 1] = True
+        t, p = t[FIRST:], p[FIRST:]
+        want = tuple(int(x.sum()) for x in (t & p, ~t & p, t & ~p, ~t & ~p))
+        assert rows_of(true, predicted) == want
+
+
+def test_range_before_the_first_scored_row_raises():
+    # A prediction before row W means a score was not shifted back by W.
+    with pytest.raises(ValueError, match="predicted range \\[40, 60\\] starts before the first scored row 50"):
+        rows_of([(100, 200)], [(40, 60)])
+    with pytest.raises(ValueError, match="true range \\[10, 60\\] starts before"):
+        rows_of([(10, 60)], [])
+    assert rows_of([(50, 60)], [(50, 50)]) == (1, 0, 10, 939)  # starting on it is fine
+
+
+@pytest.mark.parametrize("bad", [-1, N_ROWS, N_ROWS + 5, 10.0, True, None])
+def test_bad_first_row_raises(bad):
+    with pytest.raises(ValueError, match="first_row"):
+        count_rows([], [], N_ROWS, bad)
+
+
+def test_first_and_last_possible_first_row():
+    assert rows_of([(0, 9)], [(5, 999)], first_row=0) == (5, 990, 5, 0)
+    assert rows_of([], [(999, 999)], first_row=N_ROWS - 1) == (0, 1, 0, 0)
+
+
+def test_row_level_uses_the_same_range_checks():
+    with pytest.raises(ValueError, match="overlap"):
+        rows_of([(100, 200)], [(100, 150), (150, 200)])
+    with pytest.raises(ValueError, match="does not fit rows 0..999"):
+        rows_of([(100, 200)], [(990, 1000)])
+    with pytest.raises(ValueError, match="start after end"):
+        rows_of([(100, 200)], [(210, 200)])
+    with pytest.raises(ValueError, match="^B-1: "):
+        count_rows([ev(100, 200)], [(5, 2)], N_ROWS, FIRST, chan="B-1")
+
+
+def test_row_numpy_integers_are_accepted():
+    c = count_rows([ev(np.int64(100), np.int64(200))], np.array([[150, 250]]), np.int64(N_ROWS), np.int64(FIRST))
+    assert (c.tp, c.fp, c.fn, c.tn) == (51, 50, 50, 799)
+
+
+def test_flooded_means_more_than_half_of_the_normal_rows():
+    # No events and first_row 0: all 1000 rows are normal. 500 under alarm is exactly half.
+    half = count_rows([], [(0, 499)], N_ROWS, 0)
+    more = count_rows([], [(0, 500)], N_ROWS, 0)
+    assert (half.normal, half.fp, half.flooded) == (1000, 500, False)
+    assert (more.fp, more.flooded) == (501, True)
+    # Event rows are not normal rows: 100 event rows, 900 normal, alarm on 451 normal rows.
+    c = count_rows([ev(0, 99)], [(0, 550)], N_ROWS, 0)
+    assert (c.tp, c.fp, c.normal, c.flooded) == (100, 451, 900, True)
+
+
+@pytest.mark.parametrize("field", ["tp", "fp", "fn", "tn"])
+@pytest.mark.parametrize("bad", [-1, 1.0, True])
+def test_row_counts_reject_bad_values(field, bad):
+    with pytest.raises(ValueError):
+        RowCounts(**{field: bad})
+
+
+def test_row_scores_are_summed_over_channels_before_f1():
+    a = count_rows([ev(100, 199)], [(100, 199)], N_ROWS, FIRST)  # 100 TP, 0 FP, 0 FN: F1 1
+    b = count_rows([ev(100, 199)], [(300, 349)], N_ROWS, FIRST)  # 0 TP, 50 FP, 100 FN: F1 0
+    s = compute_row_scores({"A": a, "B": b})
+    assert (s.counts.tp, s.counts.fp, s.counts.fn, s.counts.scored) == (100, 50, 100, 1900)
+    assert s.precision == pytest.approx(2 / 3)
+    assert s.recall == pytest.approx(0.5)
+    assert s.f1 == pytest.approx(200 / 350)  # 2TP / (2TP + FP + FN) from the summed counts
+    assert s.f1 != pytest.approx(0.5)  # the average of the per-channel F1s
+    assert s.alarm_pct == pytest.approx(100 * 150 / 1900)
+    assert s.flooded == ()
+
+
+def test_row_scores_with_no_alarm_and_flooded_names():
+    quiet = count_rows([ev(100, 200)], [], N_ROWS, FIRST)
+    s = compute_row_scores({"Q": quiet})
+    assert math.isnan(s.precision) and format_metric(s.precision) == "n/a"
+    assert (s.recall, s.f1, s.alarm_pct) == (0.0, 0.0, 0.0)
+
+    flood = count_rows([ev(100, 200)], [(FIRST, N_ROWS - 1)], N_ROWS, FIRST)
+    s = compute_row_scores({"Q": quiet, "F1": flood, "F2": flood})
+    assert s.flooded == ("F1", "F2")  # in the order given
+
+
+def test_row_scores_need_named_channels():
+    with pytest.raises(ValueError, match="no channel row counts"):
+        compute_row_scores({})
+    with pytest.raises(TypeError, match="map channel names"):
+        compute_row_scores([RowCounts(tp=1)])
+    with pytest.raises(TypeError):
+        compute_row_scores({"A": Counts()})
+
+
 # ---------------------------------------------------------------- NASA's published detections
 
 
@@ -410,3 +550,77 @@ def test_every_row_matches_nasa_own_counts(nasa_rows, nasa_counts):
     # Not only the totals: each row agrees with the counts NASA wrote next to it.
     for row, c in zip(nasa_rows, nasa_counts, strict=True):
         assert (c.tp, c.fp, c.fn) == row.counts, row.chan
+
+
+# ---------------------------------------------------------------- row-level on NASA's detections
+
+
+def union_of(ranges):
+    """Join ranges that share a row. P-2's two rows predict the same range, listed twice."""
+    out = []
+    for start, end in sorted(tuple(r) for r in ranges):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+@pytest.fixture(scope="module")
+def window(cfg):
+    w = cfg["data"]["window"]
+    assert w == 250  # the row counts below are for W = 250
+    return w
+
+
+@pytest.fixture(scope="module")
+def nasa_row_counts(nasa_rows, labels, window):
+    """One entry per channel (81), P-2 merged: its events from our labels, its predictions
+    the union of its two rows. Scored rows are W..T-1."""
+    predicted = {}
+    for row in nasa_rows:
+        predicted.setdefault(row.chan, []).extend(row.predicted)
+    return {
+        chan: count_rows(
+            labels[chan].events, union_of(ranges), labels[chan].num_values, window, chan=chan
+        )
+        for chan, ranges in predicted.items()
+    }
+
+
+def test_nasa_row_level(nasa_row_counts):
+    assert len(nasa_row_counts) == 81
+    s = compute_row_scores(nasa_row_counts)
+    c = s.counts
+    assert (c.tp, c.fp, c.fn) == (15706, 10625, 48032)
+    assert c.scored == 489305
+    assert round(s.alarm_pct, 3) == 5.381
+    assert round(s.f1, 3) == 0.349
+    assert s.alarm_pct == pytest.approx(100 * 26331 / 489305, rel=1e-12)
+    assert s.f1 == pytest.approx(31412 / 90069, rel=1e-12)  # 2TP / (2TP + FP + FN)
+
+
+def test_nasa_row_level_starters(cfg, nasa_row_counts):
+    s = compute_row_scores({chan: nasa_row_counts[chan] for chan in cfg["starter_channels"]})
+    c = s.counts
+    assert (c.tp, c.fp, c.fn, c.scored) == (1237, 657, 1695, 28836)
+    assert round(s.f1, 3) == 0.513
+    assert s.f1 == pytest.approx(2474 / 4826, rel=1e-12)
+
+
+def test_one_alarm_over_everything_fools_event_level_only(cfg, labels, window):
+    # One range over all scored rows of each starter channel.
+    starters = cfg["starter_channels"]
+    event_counts, row_counts = [], {}
+    for chan in starters:
+        info = labels[chan]
+        everything = [(window, info.num_values - 1)]
+        event_counts.append(count_channel(info.events, everything, info.num_values, chan=chan))
+        row_counts[chan] = count_rows(info.events, everything, info.num_values, window, chan=chan)
+    events = compute_scores(event_counts)
+    rows = compute_row_scores(row_counts)
+    assert (events.counts.tp, events.counts.fp, events.counts.fn) == (10, 0, 0)
+    assert events.f1 == 1.0
+    assert round(rows.f1, 3) == 0.185
+    assert rows.alarm_pct == 100.0
+    assert rows.flooded == tuple(starters)  # all five channels flooded

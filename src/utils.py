@@ -18,10 +18,11 @@ DEFAULT_CONFIG_PATH = REPO_ROOT / "config.yaml"
 
 
 def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> dict:
-    """Read the YAML config and make every entry under `paths` an absolute Path.
+    """Read the YAML config and make every entry under `paths` and `outputs` an absolute Path.
 
     Relative paths are resolved against the config file's own folder, so the
-    result is the same whichever folder a script is started from.
+    result is the same whichever folder a script is started from. `paths` are inputs
+    and must exist; `outputs` (optional) are folders that scripts create when they write.
     """
     path = Path(path)
     if not path.is_file():
@@ -32,8 +33,12 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> dict:
         raise ValueError(f"{path} must hold a YAML mapping, got {type(cfg).__name__}")
     if not isinstance(cfg.get("paths"), dict):
         raise ValueError(f"{path} has no 'paths' section")
+    if "outputs" in cfg and not isinstance(cfg["outputs"], dict):
+        raise ValueError(f"{path}: 'outputs' must be a mapping")
     base = path.resolve().parent
-    cfg["paths"] = {name: (base / value).resolve() for name, value in cfg["paths"].items()}
+    for section in ("paths", "outputs"):
+        if section in cfg:
+            cfg[section] = {name: (base / value).resolve() for name, value in cfg[section].items()}
     return cfg
 
 

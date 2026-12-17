@@ -6,4 +6,5 @@ matplotlib==3.11.2
 numpy==2.4.6
 pytest==9.2.0
 PyYAML==6.0.5
+scikit-learn==1.9.1
 torch==2.15.0
