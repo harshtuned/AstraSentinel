@@ -4,6 +4,7 @@ Small cases use made-up arrays, so the expected numbers can be worked out by han
 Real-data tests read the data folder named in config.yaml (read-only).
 """
 
+import dataclasses
 import math
 from collections import Counter
 
@@ -26,6 +27,7 @@ from src.baselines import (
     static_detect,
 )
 from src.dataset import channel_feature_mask, load_channel
+from src.thresholding import static_threshold
 from src.utils import load_config
 
 TOL = 1e-8
@@ -203,6 +205,37 @@ def test_validation_scores_do_not_depend_on_test_rows(cfg):
         b = score_baseline(cfg, rows_with(100 + rng.normal(size=(100, 3))), method)
         assert np.array_equal(a.val, b.val)
         assert not np.array_equal(a.test, b.test)
+
+
+def test_static_detect_takes_its_threshold_from_validation_scores_only(cfg):
+    # Validation scores lie in 0..1 and test scores in 100..599, so a threshold taken from
+    # the wrong set is easy to see: the 99th percentile is 0.99 for one and 594.01 for the other.
+    st = cfg["threshold"]["static"]
+    val = np.linspace(0.0, 1.0, 101)
+    test = 100.0 + np.arange(500.0)
+    threshold, ranges = static_detect(cfg, val, test, first_row=250)
+    assert threshold == pytest.approx(0.99)
+    assert threshold == static_threshold(val, st["percentile"], st["floor"])
+    assert ranges == [(250, 749)]  # every test score is above the validation threshold
+    # Changing only the test scores (values, order or length) never moves the threshold.
+    rng = np.random.default_rng(3)
+    for other in (10 * test, test[::-1].copy(), rng.random(500), np.zeros(500), 1e6 * rng.random(37)):
+        assert static_detect(cfg, val, other, first_row=250)[0] == threshold
+
+
+@pytest.mark.parametrize("method", ["pca", "isolation_forest"])
+def test_test_scores_do_not_depend_on_validation_rows(cfg, method):
+    # The model is fitted on the fit rows only; validation rows are only scored. So moving
+    # every validation row far away must leave every test score exactly as it was.
+    rng = np.random.default_rng(4)
+    fit, val, test = rng.normal(size=(300, 3)), rng.normal(size=(60, 3)), rng.normal(size=(100, 3))
+    rows = ChannelRows("X-1", "SMAP", np.ones(3, bool), fit, val, test, 300, 250, 250 + len(test), False)
+    moved = dataclasses.replace(rows, val=100 + rng.normal(size=(60, 3)))
+    a = score_baseline(cfg, rows, method)
+    b = score_baseline(cfg, moved, method)
+    assert np.array_equal(a.test, b.test)
+    assert a.n_components == b.n_components
+    assert not np.array_equal(a.val, b.val)  # the change did reach the validation scores
 
 
 # ---------------------------------------------------------------- random detector

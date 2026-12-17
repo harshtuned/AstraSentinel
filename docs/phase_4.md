@@ -1,7 +1,7 @@
 # Phase 4: Row-level scoring, static threshold and baselines
 
 **Goal:** two simple baselines and a random detector, through one threshold and one scoring path, on the five starter channels.
-Run: `.\.venv\Scripts\python.exe -m pytest -q` (231 tests), then `.\.venv\Scripts\python.exe -m src.baselines` (about 5 seconds). It writes `results/phase4_starters_summary.csv`, `results/phase4_starters_per_channel.csv` and `results/phase4_starters_table.md`, and saves every baseline's validation and test scores in `results/scores/` (not committed; later steps reuse them).
+Run: `.\.venv\Scripts\python.exe -m pytest -q` (234 tests), then `.\.venv\Scripts\python.exe -m src.baselines` (about 5 seconds). It writes `results/phase4_starters_summary.csv`, `results/phase4_starters_per_channel.csv` and `results/phase4_starters_table.md`, and saves every baseline's validation and test scores in `results/scores/` (not committed; later steps reuse them).
 
 ## What each function does, and why
 
