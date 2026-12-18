@@ -20,6 +20,7 @@ from src.baselines import write_csv
 from src.compare import (
     NO_CHECK,
     PHASE6_PER_CHANNEL_FIELDS,
+    PHASE6_SUMMARY_FIELDS,
     SAVED_METHODS,
     Alarms,
     all_alarms,
@@ -153,13 +154,18 @@ def save_plan(cfg, **changes):
 
 def as_if_on_a_gpu(cfg, pairs, gpu="Tesla T4"):
     """Make models trained here look like models of a GPU: "cuda" in the checkpoint, the name of the
-    GPU in run_info.json, and test scores that differ from the laptop's by rounding."""
+    GPU in run_info.json, and scores that are clearly different from the laptop's.
+
+    Only the last 60 test scores go up by 0.5. The dynamic threshold follows the level of the scores, so
+    0.5 more on every row would give the laptop's alarms again, and a mix-up would stay hidden."""
     for name, chan in pairs:
         paths = output_paths(cfg, name, chan)
         ckpt, saved = load_checkpoint(paths["checkpoint"]), load_saved_scores(cfg, name, chan)
-        saved["test_scores"] = saved["test_scores"] + 1e-9
+        saved["val_scores"] = saved["val_scores"] + 0.1
+        saved["test_scores"][-60:] += 0.5
         np.savez(paths["scores"], **saved)
         ckpt["device"] = "cuda"
+        ckpt["best_val_loss"] = float(np.mean(np.square(saved["val_scores"])))
         ckpt["scores_sha256"] = scores_sha256(saved["val_scores"], saved["val_first_row"],
                                               saved["test_scores"], saved["test_first_row"])
         torch.save(ckpt, paths["checkpoint"])
@@ -725,6 +731,64 @@ def test_report_checks_the_plan(full, baselines_only):
         build_report(small, channels, baselines_only=baselines_only)
 
 
+def read_text_rows(path):
+    with path.open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def test_report_numbers_come_from_the_full_run_and_not_from_the_laptop(full, laptop, tmp_path):
+    """X-1 was trained in both places, and the laptop's scores lie next to the report's other inputs.
+
+    The report's files are compared with tables built here from the scores of the full run, and from the
+    same scores with the laptop's X-1 put in."""
+    small, channels = full
+    results = small["outputs"]["results_dir"]
+    rep = build_report(small, channels)
+    write_report(small, rep)
+
+    inp = load_inputs(small, channels)
+    full_run = {m: saved_scores(small, inp, m) for m in MODELS}
+    on_laptop = {m: saved_scores(laptop, load_inputs(laptop, ["X-1"]), m) for m in MODELS}
+
+    def tables(scores, name):
+        """Summary and per-channel rows of the deep models, as text, keyed by method and threshold."""
+        summary, per_channel, _ = score_all(small, inp, all_alarms(small, inp, scores))
+        write_csv(tmp_path / f"{name}_summary.csv", PHASE6_SUMMARY_FIELDS, summary)
+        write_csv(tmp_path / f"{name}_per_channel.csv", PHASE6_PER_CHANNEL_FIELDS, per_channel)
+        return keyed(tmp_path / f"{name}_summary.csv"), keyed(tmp_path / f"{name}_per_channel.csv")
+
+    def keyed(path, group=None):
+        added = ("group", "test_sensor_spans_minus1_to_1")  # columns that only the files of the full run have
+        return {(r["method"], r["threshold"], r.get("chan")): {k: v for k, v in r.items() if k not in added}
+                for r in read_text_rows(path) if r["method"] in MODELS and r.get("group") == group}
+
+    report = keyed(results / "phase7_summary.csv", "all"), keyed(results / "phase7_per_channel.csv")
+    right = tables(full_run, "right")
+    wrong = tables({m: full_run[m] | on_laptop[m] for m in MODELS}, "wrong")
+    assert report == right
+    # The check above only means something if the laptop's scores would give other numbers in every row.
+    assert len(report[0]) == 5 and len(report[1]) == 12  # the CNN without the sensor check has its own table
+    for key in report[0]:
+        assert report[0][key] != wrong[0][key], key
+    for key in report[1]:
+        assert (report[1][key] != wrong[1][key]) == (key[2] == "X-1"), key
+
+    # The same by hand for one column, and for the two tables that read the validation scores and starters.
+    (errors,) = [r for r in rep["comparison"] if r["chan"] == "X-1"]
+    for m in MODELS:
+        val, laptop_val = full_run[m]["X-1"][0], on_laptop[m]["X-1"][0]
+        threshold = float(report[1][m, "static", "X-1"]["threshold_value"])
+        assert threshold == pytest.approx(np.percentile(val, 99), rel=1e-9)
+        assert threshold != pytest.approx(np.percentile(laptop_val, 99), rel=1e-3)
+        assert errors[f"{m}_val_mse"] == pytest.approx(np.mean(np.square(val)), rel=1e-12)
+        assert errors[f"{m}_val_mse"] != pytest.approx(np.mean(np.square(laptop_val)), rel=1e-3)
+    starters, _, _ = score_all(small, replace(inp, channels=["X-1"]), all_alarms(small, inp, full_run))
+    expected = {(r["method"], r["threshold"]): (r["tp"], r["fp"], r["fn"], r["row_f1"])
+                for r in starters if r["method"] in MODELS}
+    assert {(r["method"], r["threshold"]): tuple(r[f"full_run_{f}"] for f in ("tp", "fp", "fn", "row_f1"))
+            for r in rep["starters_twice"]} == expected
+
+
 def test_complete_report_on_made_up_channels(full):
     small, channels = full
     results = small["outputs"]["results_dir"]
@@ -738,8 +802,7 @@ def test_complete_report_on_made_up_channels(full):
     assert len(read_rows(results / "phase7_training_summary.csv")) == 4
     assert len(read_rows(results / "phase7_lstm_vs_last_value.csv")) == 2
     assert len(read_rows(results / "phase7_starter_scores_match.csv")) == 2
-    with (results / "phase7_per_channel.csv").open(newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+    rows = read_text_rows(results / "phase7_per_channel.csv")
     assert {r["chan"] for r in rows} == {"X-1", "X-2"} and "random" not in {r["method"] for r in rows}
     assert {"sensor_constant_in_training", "test_sensor_spans_minus1_to_1"} <= set(rows[0])
 

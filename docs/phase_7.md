@@ -6,7 +6,7 @@
 
 ## How to run it
 
-Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (453 tests).
+Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (454 tests).
 
 | Step | Where | Command |
 |---|---|---|
