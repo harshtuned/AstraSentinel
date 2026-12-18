@@ -24,9 +24,10 @@ training row cut + i (cut = W + number of training targets), the same format as 
 baselines, so the same threshold code applies.
 
 Resume: each channel saves its scores, its loss history and finally a checkpoint, whose
-fingerprint covers every setting that affects training and a hash of the data files. A
-channel whose checkpoint fingerprint and saved scores still match is skipped; if anything
-changed, it is trained again from scratch.
+fingerprint covers every setting that affects training, a hash of the data files, and a hash
+of the code that trains and scores (see _code_sha256). A channel whose checkpoint fingerprint
+and saved scores still match is skipped; if anything changed, it is trained again from scratch.
+Editing only the report or the plots does not change the fingerprint.
 
 Run from the repo root:
   python -m src.train overfit   # step a: overfit 16 fixed A-4 windows, both models
@@ -41,6 +42,7 @@ import argparse
 import copy
 import csv
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -327,9 +329,9 @@ def run_settings(cfg: dict, name: str, data: ChannelData) -> dict:
         "training": {k: deep[k] for k in ("learning_rate", "batch_size", "max_epochs", "patience",
                                           "min_delta", "score_batch_size")},
         "architecture": deep[name],
-        # Kernel sizes, strides and padding are set in src/model.py, not in the config. Without
-        # this line, changing them would leave old checkpoints looking finished.
-        "layers": repr(build_model(cfg, name, data.n_features)),
+        "layers": repr(build_model(cfg, name, data.n_features)),  # readable in the checkpoint
+        # The layers alone miss a change in what forward() or predict_row() does with them.
+        "code_sha256": CODE_SHA256,
         "mask": [int(i) for i in np.flatnonzero(data.mask)],
         "train_sha256": data.train_sha256,
         "test_sha256": data.test_sha256,
@@ -370,7 +372,7 @@ def _is_finished(paths: dict[str, Path], fp: str, log) -> bool:
         return False
     ckpt = load_checkpoint(paths["checkpoint"])
     if ckpt["fingerprint"] != fp:
-        log(f"  settings or data changed since {paths['checkpoint'].name} was saved: training again")
+        log(f"  settings, code or data changed since {paths['checkpoint'].name} was saved: training again")
         return False
     if not paths["scores"].is_file():
         log(f"  {paths['scores']} is missing: training again")
@@ -387,11 +389,11 @@ def _is_finished(paths: dict[str, Path], fp: str, log) -> bool:
 
 def require_finished(cfg: dict, name: str, data: ChannelData) -> dict:
     """The channel's checkpoint, or an error if it is missing or was trained with other settings,
-    other layers or other data, so a report can never mix old results with new settings."""
+    other code or other data, so a report can never mix old results with new settings or code."""
     paths = output_paths(cfg, name, data.chan)
     reasons: list[str] = []
     if not _is_finished(paths, fingerprint(run_settings(cfg, name, data)), reasons.append):
-        raise ValueError(f"{name} {data.chan} is not trained with the current settings. "
+        raise ValueError(f"{name} {data.chan} is not trained with the current settings and code. "
                          f"Run `python -m src.train train` first. {' '.join(reasons).strip()}")
     return load_checkpoint(paths["checkpoint"])
 
@@ -428,7 +430,7 @@ class ChannelRun:
 def train_channel(cfg: dict, name: str, chan: str, device: torch.device | None = None,
                   log=print) -> ChannelRun:
     """Train one model on one channel, save scores, loss history and checkpoint; or skip it
-    if a finished checkpoint with the same settings and data already exists."""
+    if a finished checkpoint with the same settings, code and data already exists."""
     if name not in MODELS:
         raise ValueError(f"model must be one of {MODELS}, got {name!r}")
     device = device or get_device()
@@ -438,7 +440,7 @@ def train_channel(cfg: dict, name: str, chan: str, device: torch.device | None =
     fp = fingerprint(settings)
     paths = output_paths(cfg, name, chan)
     if _is_finished(paths, fp, log):
-        log(f"{name} {chan}: finished earlier with the same settings, skipped")
+        log(f"{name} {chan}: finished earlier with the same settings and code, skipped")
         return ChannelRun(name, chan, "skipped", load_checkpoint(paths["checkpoint"]))
 
     if device.type == "cuda":
@@ -492,6 +494,27 @@ def train_channel(cfg: dict, name: str, chan: str, device: torch.device | None =
     log(f"{name} {chan}: best epoch {result.best_epoch} of {result.epochs_run}, "
         f"validation MSE {result.best_val_loss:.6f}, {train_seconds:.0f} s")
     return ChannelRun(name, chan, "trained", checkpoint)
+
+
+def _code_sha256() -> dict[str, str]:
+    """One hash per piece of code that can change a model's weights or scores.
+
+    The whole of src/model.py and src/dataset.py count, comments included. From this file only
+    the functions below count, so editing the report or the plots never forces a retrain. A new
+    function that affects training or scoring must be added to the list. Files are read as text,
+    so Windows and Linux line endings give the same hash.
+    """
+    here = Path(__file__).resolve().parent
+    source = {f"src/{name}": (here / name).read_text(encoding="utf-8") for name in ("model.py", "dataset.py")}
+    for part in (ChannelData, load_channel_data, make_datasets, predict, row_scores, score_dataset,
+                 EarlyStopping, train_one_epoch, fit, train_channel, set_seed):
+        source[part.__name__] = inspect.getsource(part)
+    return {name: hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in source.items()}
+
+
+# Read once, at import. If it were read again for each channel, editing a file during a long run
+# would mark results of the old code, which is still the one running, as results of the new code.
+CODE_SHA256 = _code_sha256()
 
 
 def model_from_checkpoint(cfg: dict, ckpt: dict, device: torch.device | None = None) -> torch.nn.Module:
@@ -776,7 +799,8 @@ def build_report(cfg: dict) -> dict:
         for chan in channels:
             ckpt = checkpoints[(name, chan)]
             saved_val = load_saved_scores(cfg, name, chan)["val_scores"]
-            if not math.isclose(float(np.mean(np.square(saved_val))), ckpt["best_val_loss"], rel_tol=1e-5):
+            if not math.isclose(float(np.mean(np.square(saved_val))), ckpt["best_val_loss"],
+                                rel_tol=1e-5, abs_tol=1e-12):
                 raise ValueError(f"{name} {chan}: saved validation scores do not match the checkpoint")
             data = data_by_chan[chan]
             training.append({

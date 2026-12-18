@@ -5,9 +5,14 @@ Training tests use small made-up channels written to tmp_path, with a window of 
 folder is in tmp_path too. Real-data tests read the data folder named in config.yaml.
 """
 
+import contextlib
 import copy
 import csv
+import importlib
 import math
+import shutil
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -196,7 +201,7 @@ def test_changing_row_t_never_changes_an_earlier_score(cfg, name):
     assert np.flatnonzero(after != before).min() == i
 
 
-def test_cnn_validation_loss_is_the_last_position_only(cfg, tmp_path):
+def test_cnn_prediction_is_the_last_window_position(tmp_path):
     cfg = small_cfg(tmp_path, {"X-1": (made_up_channel(1, 400), made_up_channel(2, 300))})
     data = load_channel_data(cfg, "X-1")
     _, val_ds, _ = make_datasets(data, SMALL_W, "reconstruct")
@@ -209,9 +214,37 @@ def test_cnn_validation_loss_is_the_last_position_only(cfg, tmp_path):
     # predict() runs batches of 64 and this runs all 70 at once: same values up to float rounding.
     np.testing.assert_allclose(pred, recon[:, -1].numpy(), rtol=1e-5, atol=1e-7)
     np.testing.assert_array_equal(actual, x[:, -1, 0].numpy())
-    last_only = float(np.mean((pred.astype(np.float64) - actual) ** 2))
-    whole = float(torch.mean((recon - x[:, :, 0]) ** 2))
-    assert last_only != pytest.approx(whole)
+
+
+def test_cnn_validation_loss_is_the_last_position_only(tmp_path, monkeypatch):
+    # Runs fit() itself. Each time fit() hands a loss to the early stopping, the same loss is
+    # worked out here from the model as it is at that moment, over the last position and over
+    # the whole window.
+    cfg = small_cfg(tmp_path, {"X-1": (made_up_channel(1, 400), made_up_channel(2, 300))}, max_epochs=4, patience=4)
+    data = load_channel_data(cfg, "X-1")
+    train_ds, val_ds, _ = make_datasets(data, SMALL_W, "reconstruct")
+    x = torch.stack([val_ds[i][0] for i in range(len(val_ds))])
+    set_seed(0)
+    model = build_model(cfg, "cnn", data.n_features)
+    used, last_position, whole_window = [], [], []
+
+    class RecordingStopper(EarlyStopping):
+        def update(self, loss):
+            with torch.no_grad():
+                squared = (model(x) - x[:, :, 0]).double() ** 2
+            used.append(loss)
+            last_position.append(float(squared[:, -1].mean()))
+            whole_window.append(float(squared.mean()))
+            return super().update(loss)
+
+    monkeypatch.setattr("src.train.EarlyStopping", RecordingStopper)
+    result = fit(cfg, model, train_ds, val_ds, torch.device("cpu"), log=quiet)
+    assert len(used) == 4
+    assert used == pytest.approx(last_position, rel=1e-5)
+    # The two losses differ by at least 100 times that tolerance, so the check can tell them apart.
+    assert all(abs(a - b) > 1e-3 * b for a, b in zip(last_position, whole_window))
+    assert result.best_val_loss == min(used)
+    assert [e.val_loss for e in result.history] == used
 
 
 def test_predict_rejects_the_wrong_window_mode(cfg):
@@ -303,15 +336,16 @@ def test_scoring_twice_gives_identical_scores_so_dropout_is_off(cfg):
         assert not torch.equal(model(x), model(x))
 
 
-def test_seeds_are_reset_before_each_channel(tmp_path):
+@pytest.mark.parametrize("name", MODELS)
+def test_seeds_are_reset_before_each_channel(tmp_path, name):
     channels = {"X-1": (made_up_channel(1, 400), made_up_channel(2, 300)),
                 "X-2": (made_up_channel(3, 450), made_up_channel(4, 320))}
     cfg = small_cfg(tmp_path, channels)
     other = with_outputs(cfg, tmp_path / "reversed")
-    train_all(cfg, ["lstm"], ["X-1", "X-2"], torch.device("cpu"), log=quiet)
-    train_all(other, ["lstm"], ["X-2", "X-1"], torch.device("cpu"), log=quiet)
+    train_all(cfg, [name], ["X-1", "X-2"], torch.device("cpu"), log=quiet)
+    train_all(other, [name], ["X-2", "X-1"], torch.device("cpu"), log=quiet)
     for chan in ("X-1", "X-2"):
-        a, b = load_scores(cfg, "lstm", chan), load_scores(other, "lstm", chan)
+        a, b = load_scores(cfg, name, chan), load_scores(other, name, chan)
         np.testing.assert_array_equal(a["test_scores"], b["test_scores"])
 
 
@@ -429,6 +463,109 @@ def test_report_refuses_results_from_other_settings_or_layers(tmp_path, monkeypa
     monkeypatch.setattr("src.train.build_model", build_with_other_layers)
     with pytest.raises(ValueError, match="not trained with the current settings"):
         require_finished(cfg, "cnn", data)
+
+
+@contextlib.contextmanager
+def train_module_from_copy(folder, file="train.py", old=None, new=None, newline="\n"):
+    """src.train imported from a temporary copy of src/, with one piece of text replaced.
+
+    The copy is imported as the package `src`, and the real one is put back afterwards.
+    """
+    src = Path(sys.modules["src.train"].__file__).parent
+    shutil.copytree(src, folder / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    for path in (folder / "src").glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if old is not None and path.name == file:
+            assert text.count(old) == 1, f"{old!r} must appear once in {file}"
+            text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8", newline=newline)
+    real = {k: m for k, m in sys.modules.items() if k == "src" or k.startswith("src.")}
+    for k in real:
+        del sys.modules[k]
+    sys.path.insert(0, str(folder))
+    try:
+        importlib.invalidate_caches()
+        module = importlib.import_module("src.train")
+        assert Path(module.__file__).parent == folder / "src"
+        yield module
+    finally:
+        sys.path.remove(str(folder))
+        for k in [k for k in sys.modules if k == "src" or k.startswith("src.")]:
+            del sys.modules[k]
+        sys.modules.update(real)
+
+
+def trained_channel_for_report(tmp_path, name):
+    """A config whose only starter channel X-1 is already trained by the real code, plus the two
+    tables that build_report reads before it checks the checkpoints."""
+    cfg = small_cfg(tmp_path, {"X-1": (made_up_channel(1, 400), made_up_channel(2, 300))}, max_epochs=1)
+    cfg["starter_channels"] = ["X-1"]
+    for model in MODELS:
+        assert train_channel(cfg, model, "X-1", torch.device("cpu"), log=quiet).status == "trained"
+    cfg["outputs"]["results_dir"].mkdir(parents=True, exist_ok=True)
+    for table in ("phase4_starters_summary.csv", "phase4_starters_per_channel.csv"):
+        (cfg["outputs"]["results_dir"] / table).write_text("method\n", encoding="utf-8")
+    return cfg
+
+
+CODE_THAT_CHANGES_RESULTS = {
+    "lstm forward": ("lstm", "model.py", "h[:, -1, :]", "h[:, -2, :]"),
+    "lstm predict_row": ("lstm", "model.py", "return self(x)\n", "return self(x) + 0.01\n"),
+    "cnn forward": ("cnn", "model.py", "self.net(x.transpose(1, 2)).squeeze(1)",
+                    "self.net(x.reshape(x.shape[0], x.shape[2], x.shape[1])).squeeze(1)"),
+    "cnn predict_row": ("cnn", "model.py", "return self(x)[:, -1]", "return self(x)[:, -2]"),
+    "windows": ("lstm", "dataset.py", "self._data[t - self.window : t], self._data[t, 0]",
+                "self._data[t - self.window : t], self._data[t - 1, 0]"),
+    "row_scores": ("lstm", "train.py", "scores = np.abs(pred.astype(np.float64) - actual.astype(np.float64))",
+                   "scores = (pred.astype(np.float64) - actual.astype(np.float64)) ** 2"),
+    "fit": ("cnn", "train.py", "min_delta\"])\n    best_state = None", "min_delta\"])\n    optimizer.param_groups[0][\"lr\"] *= 2\n    best_state = None"),
+    "set_seed": ("cnn", "utils.py", "torch.manual_seed(seed)", "torch.manual_seed(seed + 1)"),
+}
+
+
+@pytest.mark.parametrize("edit", CODE_THAT_CHANGES_RESULTS)
+def test_changed_training_code_retrains_and_the_report_refuses_the_old_checkpoint(tmp_path, edit):
+    name, file, old, new = CODE_THAT_CHANGES_RESULTS[edit]
+    cfg = trained_channel_for_report(tmp_path, name)
+    before = load_checkpoint(output_paths(cfg, name, "X-1")["checkpoint"])
+    with train_module_from_copy(tmp_path / "copy", file, old, new) as changed:
+        with pytest.raises(ValueError, match="not trained with the current settings and code"):
+            changed.build_report(cfg)
+        run = changed.train_channel(cfg, name, "X-1", torch.device("cpu"), log=quiet)
+        assert run.status == "trained"
+        assert run.checkpoint["scores_sha256"] != before["scores_sha256"]  # the edit does matter
+        assert changed.train_channel(cfg, name, "X-1", torch.device("cpu"), log=quiet).status == "skipped"
+
+
+CODE_THAT_DOES_NOT = {
+    "nothing": {},
+    "windows line endings": {"newline": "\r\n"},
+    "report": {"old": '"""Score every method on the starter channels', "new": '"""Reworded: every method on the starter channels'},
+    "plot": {"old": 'ORANGE, INK, INK_2, GRID, LABEL_BAND = "#257de0"', "new": 'ORANGE, INK, INK_2, GRID, LABEL_BAND = "#000000"'},
+    "markdown table": {"old": "def training_markdown(training: list[dict]) -> str:\n",
+                       "new": "def training_markdown(training: list[dict]) -> str:\n    # a new comment\n"},
+}
+
+
+@pytest.mark.parametrize("edit", CODE_THAT_DOES_NOT)
+def test_report_and_plot_edits_do_not_force_retraining(tmp_path, edit):
+    cfg = trained_channel_for_report(tmp_path, "lstm")
+    with train_module_from_copy(tmp_path / "copy", **CODE_THAT_DOES_NOT[edit]) as changed:
+        for name in MODELS:
+            assert changed.train_channel(cfg, name, "X-1", torch.device("cpu"), log=quiet).status == "skipped"
+        # The report accepts both checkpoints. It stops later, at the baseline scores nobody saved here.
+        with pytest.raises(FileNotFoundError, match="isolation_forest"):
+            changed.build_report(cfg)
+
+
+def test_editing_a_file_during_a_run_does_not_relabel_the_running_code(tmp_path):
+    # Python keeps running the code it imported, so the fingerprint must describe that code and
+    # not whatever the file says later.
+    cfg = trained_channel_for_report(tmp_path, "cnn")
+    with train_module_from_copy(tmp_path / "copy") as running:
+        model_file = tmp_path / "copy" / "src" / "model.py"
+        model_file.write_text(model_file.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+        assert running.train_channel(cfg, "cnn", "X-1", torch.device("cpu"), log=quiet).status == "skipped"
 
 
 def test_tests_never_write_to_the_repo_results(cfg, tmp_path):

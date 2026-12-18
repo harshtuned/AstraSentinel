@@ -1,7 +1,7 @@
 # Phase 5: Deep models (LSTM forecaster and 1D-CNN autoencoder)
 
 **Goal:** two deep models, trained one per channel with one fixed setting, and scored through the same static threshold and scoring code as the baselines.
-Run from the repo root: `.\.venv\Scripts\python.exe -m pytest -q` (285 tests), then `python -m src.train overfit`, `time`, `train` (resumes) and `report`. Checkpoints and scores stay local (`results/checkpoints/`, `results/scores/`). Loss histories, tables and figures are committed.
+Run from the repo root: `.\.venv\Scripts\python.exe -m pytest -q` (301 tests), then `python -m src.train overfit`, `time`, `train` (resumes) and `report`. Checkpoints and scores stay local (`results/checkpoints/`, `results/scores/`). Loss histories, tables and figures are committed.
 
 ## What each part does, and why
 
@@ -13,7 +13,7 @@ Run from the repo root: `.\.venv\Scripts\python.exe -m pytest -q` (285 tests), t
 | `train.fit`, `EarlyStopping` | Adam (learning rate 1e-3), MSE loss, batches of 64, at most 100 epochs, training batches shuffled. It stops after 10 epochs without an improvement of at least 0.0003, then restores the epoch with the **lowest** validation loss. | Two separate rules. On A-4 the LSTM last improved by 0.0003 or more at epoch 9, so it stopped at 19, but epoch 15 was slightly lower and is the one restored. |
 | validation loss | The mean squared validation score. For the CNN this is the **last window position only**. | The CNN trains on all 250 positions, and a validation window shares rows with training windows. Only its last row has not been trained on. |
 | `train.predict` | Scores in `eval()` mode. Score `i` belongs to test row `W + i`. | Same format as the baselines, so the threshold and scoring code are reused. |
-| `train.train_channel` | Resets every seed, trains, scores, and saves the checkpoint last. | The checkpoint holds a fingerprint of the settings, layers and data. Finished channels are skipped, changed ones are trained again, and the report refuses outdated ones. |
+| `train.train_channel` | Resets every seed, trains, scores, and saves the checkpoint last. | The checkpoint holds a fingerprint of the settings, the data files and the code that trains and scores. Finished channels are skipped, changed ones are trained again, and the report refuses outdated ones. Editing only the report or the plots changes nothing. |
 | `baselines.last_value_scores` | Scores row `t` as `abs(sensor[t] - sensor[t-1])`. | It is the simplest possible forecast, so a model should beat it. |
 
 **Checks before training.** (a) With dropout off, both models memorise 16 fixed A-4 windows. Compared with always predicting the mean, the loss falls to 1.0e-11 (LSTM) and 0.003 (CNN); the limit is 0.05. (b) One A-4 epoch takes 4.8 s (LSTM) and 0.3 s (CNN), so 100 epochs everywhere would take 47 minutes. Early stopping ended every run by epoch 54, and training took about 17 minutes.
