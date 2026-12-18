@@ -1,4 +1,4 @@
-"""Tests for src/full_run.py: the plan, resume, the time limit, the laptop comparison, the tables.
+"""Tests for src/full_run.py: the plan, the smoke test, resume, the laptop comparison, the tables.
 
 Training tests use the small made-up channels of test_train.py in tmp_path. Tests on real data
 read the data folder named in config.yaml, and nothing is written to the repo's results.
@@ -6,8 +6,10 @@ read the data folder named in config.yaml, and nothing is written to the repo's 
 
 import copy
 import csv
+import importlib
 import json
 import os
+import shutil
 from dataclasses import replace
 
 import numpy as np
@@ -29,7 +31,12 @@ from src.compare import (
 from src.dataset import count_events
 from src.full_run import (
     LAPTOP_SCORES_FILE,
+    NO_GPU,
+    NOT_FINISHED,
     PLAN_FILE,
+    RUN_INFO_FILE,
+    STATUS_FILE,
+    UNKNOWN_GPU,
     add_run_info,
     build_report,
     channels_with_other_scaling,
@@ -39,21 +46,35 @@ from src.full_run import (
     full_channels,
     full_config,
     last_value_markdown,
+    main,
     make_deterministic,
     match_markdown,
+    model_devices,
+    read_run_info,
     save_laptop_scores,
     score_baselines,
+    smoke_test,
     spans_unit_range,
     starters_twice,
     train_everything,
     training_plan,
     unfinished_models,
     without_epoch_lines,
+    write_json,
     write_report,
 )
 from src.model import MODELS
 from src.reference import reference_predictions
-from src.train import load_saved_scores, output_paths, read_rows, train_channel, write_rows
+from src.train import (
+    CODE_SHA256,
+    load_checkpoint,
+    load_saved_scores,
+    output_paths,
+    read_rows,
+    scores_sha256,
+    train_channel,
+    write_rows,
+)
 from src.utils import load_config
 from tests.test_train import made_up_channel, quiet, small_cfg
 
@@ -103,6 +124,46 @@ def restore_torch_options():
     yield
     torch.use_deterministic_algorithms(before[0])
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = before[1:]
+
+
+@pytest.fixture
+def cli(laptop, tmp_path, monkeypatch, restore_torch_options):
+    """Run `python -m src.full_run ...` on the made-up channels, with its output in the folders of
+    `small`. Returns the exit code. Errors are raised as they are."""
+    monkeypatch.setattr("src.full_run.load_config", lambda: copy.deepcopy(laptop))
+    monkeypatch.setattr("src.full_run.get_device", lambda: CPU)
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", "")
+
+    def run(*argv):
+        try:
+            main([*argv, "--out-dir", str(tmp_path / "full")])
+        except SystemExit as stop:
+            return stop.code
+        return 0
+
+    return run
+
+
+def save_plan(cfg, **changes):
+    """Write the plan of the two made-up channels. `changes` go into its last row."""
+    rows = training_plan(cfg, ["X-1", "X-2"])
+    rows[-1] |= changes
+    write_rows(cfg["outputs"]["results_dir"] / PLAN_FILE, rows)
+
+
+def as_if_on_a_gpu(cfg, pairs, gpu="Tesla T4"):
+    """Make models trained here look like models of a GPU: "cuda" in the checkpoint, the name of the
+    GPU in run_info.json, and test scores that differ from the laptop's by rounding."""
+    for name, chan in pairs:
+        paths = output_paths(cfg, name, chan)
+        ckpt, saved = load_checkpoint(paths["checkpoint"]), load_saved_scores(cfg, name, chan)
+        saved["test_scores"] = saved["test_scores"] + 1e-9
+        np.savez(paths["scores"], **saved)
+        ckpt["device"] = "cuda"
+        ckpt["scores_sha256"] = scores_sha256(saved["val_scores"], saved["val_first_row"],
+                                              saved["test_scores"], saved["test_first_row"])
+        torch.save(ckpt, paths["checkpoint"])
+    write_json(cfg["outputs"]["full_run_dir"] / RUN_INFO_FILE, [s | {"gpu": gpu} for s in read_run_info(cfg)])
 
 
 # ---------------------------------------------------------------- settings and channels
@@ -177,6 +238,151 @@ def test_the_plan_check_names_what_differs(small):
         check_plan(small, channels)
 
 
+# ---------------------------------------------------------------- the train command, end to end
+
+
+def test_train_checks_the_plan_before_it_trains_anything(cli, small, monkeypatch):
+    events = []
+    for name in ("check_plan", "train_channel"):
+        real = main.__globals__[name]
+        monkeypatch.setattr(f"src.full_run.{name}",
+                            lambda *args, _name=name, _real=real: events.append(_name) or _real(*args))
+
+    with pytest.raises(FileNotFoundError, match="Training plan not found"):
+        cli("train", "--cpu")
+    save_plan(small, fingerprint="0" * 64)  # one model of four has other settings or code
+    with pytest.raises(ValueError, match=r"does not match.*differ for: \['cnn X-2'\]"):
+        cli("train", "--cpu")
+    save_plan(small, test_sha256="0" * 64)  # one file is another copy of the data
+    with pytest.raises(ValueError, match=r"Data files differ for: \['cnn X-2'\]"):
+        cli("train", "--cpu")
+    assert events == ["check_plan"] * 3  # nothing was trained
+    assert not small["outputs"]["full_run_dir"].exists()
+
+    events.clear()
+    save_plan(small)
+    assert cli("train", "--cpu") == 0
+    assert events == ["check_plan"] + ["train_channel"] * 4
+    assert unfinished_models(small, ["X-1", "X-2"]) == []
+    (session,) = read_run_info(small)
+    assert session["models"] == ["lstm X-1", "lstm X-2", "cnn X-1", "cnn X-2"]
+    assert session["deterministic_algorithms"] is True
+
+
+@pytest.mark.parametrize("command", ["smoke", "train"])
+def test_without_a_gpu_the_run_stops(cli, small, command):
+    save_plan(small)
+    assert "No GPU found" in cli(command)
+    assert not small["outputs"]["full_run_dir"].exists()
+
+
+# ---------------------------------------------------------------- smoke test
+
+
+def test_smoke_test_runs_both_models_and_saves_nothing(cli, small, capsys):
+    save_plan(small)
+    assert cli("smoke", "--cpu") == 0
+    out = capsys.readouterr().out
+    for part in ("LSTMForecaster(", "CNNAutoencoder(", "lstm X-1: one batch forward and backward",
+                 "cnn X-1: one batch forward and backward", "Smoke test passed"):
+        assert part in out
+    assert torch.are_deterministic_algorithms_enabled()
+    assert not small["outputs"]["full_run_dir"].exists()
+
+
+class NotRepeatableBackward(torch.autograd.Function):
+    @staticmethod
+    def forward(_ctx, x):
+        return x.clone()
+
+    @staticmethod
+    def backward(_ctx, grad):
+        return not_repeatable(grad)
+
+
+def not_repeatable(x):
+    """PyTorch has no repeatable version of put_ without accumulate, on any device."""
+    return x.clone().put_(torch.tensor([0]), torch.ones(1))
+
+
+@pytest.mark.parametrize("step", [not_repeatable, NotRepeatableBackward.apply], ids=["forward", "backward"])
+@pytest.mark.parametrize("model", ["LSTMForecaster", "CNNAutoencoder"])
+def test_smoke_test_stops_at_an_operation_without_a_repeatable_version(cli, small, monkeypatch, model, step):
+    save_plan(small)
+    cls = getattr(importlib.import_module("src.model"), model)
+    real = cls.forward
+    monkeypatch.setattr(cls, "forward", lambda self, x: step(real(self, x)))
+    with pytest.raises(RuntimeError, match="put_ does not have a deterministic implementation"):
+        cli("smoke", "--cpu")
+
+
+@pytest.mark.parametrize("layer", [torch.nn.LSTM, torch.nn.ConvTranspose1d])
+def test_smoke_test_stops_when_pytorch_describes_a_layer_differently(cli, small, monkeypatch, layer):
+    save_plan(small)
+    real = layer.extra_repr
+    monkeypatch.setattr(layer, "extra_repr", lambda self: real(self) + ", new_option=False")
+    with pytest.raises(ValueError, match="does not match.*Settings, code or layers"):
+        cli("smoke", "--cpu")
+
+
+def test_smoke_test_stops_when_the_same_step_gives_two_results(small, monkeypatch):
+    smoke_test(small, CPU, quiet)
+    monkeypatch.setattr("src.full_run.set_seed", quiet)  # the second start is then another one
+    with pytest.raises(RuntimeError, match="lstm X-1: the same training step gave two different results"):
+        smoke_test(small, CPU, quiet)
+
+
+# ---------------------------------------------------------------- finished or not
+
+
+CHANGES = {
+    "code": lambda cfg, monkeypatch: monkeypatch.setitem(CODE_SHA256, "fit", "0" * 64),
+    "training data": lambda cfg, _: change_one_value(cfg, "train"),
+    "test data": lambda cfg, _: change_one_value(cfg, "test"),
+    "training setting": lambda cfg, _: cfg["deep"].update(learning_rate=0.01),
+    "seed": lambda cfg, _: cfg.update(seed=cfg["seed"] + 1),
+}
+
+
+def change_one_value(cfg, split):
+    file = cfg["paths"]["data_dir"] / split / "X-1.npy"
+    arr = np.load(file)
+    arr[10, 0] += 0.001
+    np.save(file, arr)
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_checkpoint_of_other_code_data_or_settings_is_not_finished(small, monkeypatch, what):
+    for name in MODELS:
+        train_channel(small, name, "X-1", CPU, quiet)
+    assert unfinished_models(small, ["X-1"]) == []
+    CHANGES[what](small, monkeypatch)
+    reasons = []
+    assert unfinished_models(small, ["X-1"], reasons.append) == [("lstm", "X-1"), ("cnn", "X-1")]
+    assert len(reasons) == 2 and all("settings, code or data changed" in r for r in reasons)
+    assert all(output_paths(small, name, "X-1")["checkpoint"].is_file() for name in MODELS)  # the files are there
+
+
+def test_status_counts_verified_models_and_its_exit_code_says_whether_all_are_done(cli, small, capsys):
+    status_file = small["outputs"]["full_run_dir"] / STATUS_FILE
+    save_plan(small)
+    assert cli("status") == NOT_FINISHED
+    assert json.loads(status_file.read_text(encoding="utf-8"))["finished"] == 0
+
+    assert cli("train", "--cpu") == 0
+    assert cli("status") == 0
+    assert json.loads(status_file.read_text(encoding="utf-8")) == {"finished": 4, "total": 4, "unfinished": []}
+
+    paths = output_paths(small, "cnn", "X-2")
+    ckpt = load_checkpoint(paths["checkpoint"])
+    torch.save(ckpt | {"fingerprint": "0" * 64}, paths["checkpoint"])  # four files, three valid models
+    capsys.readouterr()
+    assert cli("status") == NOT_FINISHED != 0
+    assert "Finished: 3 of 4 models\nNot finished: cnn X-2" in capsys.readouterr().out
+    status = json.loads(status_file.read_text(encoding="utf-8"))
+    assert status == {"finished": 3, "total": 4, "unfinished": ["cnn X-2"]}
+
+
 # ---------------------------------------------------------------- training: time limit and resume
 
 
@@ -207,6 +413,31 @@ def test_a_crash_keeps_the_models_that_were_finished(small, monkeypatch):
         train_everything(small, ["X-1", "X-2"], CPU, 1.0, quiet)
     assert output_paths(small, "lstm", "X-1")["checkpoint"].is_file()
     assert ("lstm", "X-1") not in unfinished_models(small, ["X-1", "X-2"])
+    assert read_run_info(small)[-1]["models"] == ["lstm X-1", "lstm X-2"]  # noted before the training starts
+
+
+def test_a_run_is_not_continued_on_another_device(small):
+    hours = iter([0.0, 0.0, 2.0])
+    train_everything(small, ["X-1", "X-2"], CPU, 1.0, quiet, clock=lambda: 3600 * next(hours))
+    as_if_on_a_gpu(small, [("lstm", "X-1")])
+    with pytest.raises(ValueError, match=r"runs on CPU, but finished models come from Tesla T4: 1 \(lstm X-1\)"):
+        train_everything(small, ["X-1", "X-2"], CPU, 1.0, quiet)
+    assert len(unfinished_models(small, ["X-1", "X-2"])) == 3 and len(read_run_info(small)) == 1
+
+
+def test_a_model_belongs_to_the_last_session_that_started_it(small):
+    for name in MODELS:
+        train_channel(small, name, "X-1", CPU, quiet)
+    pairs = [("lstm", "X-1"), ("cnn", "X-1")]
+    assert model_devices(small, pairs) == {NO_GPU: ["lstm X-1", "cnn X-1"]}
+    as_if_on_a_gpu(small, pairs)
+    assert model_devices(small, pairs) == {UNKNOWN_GPU: ["lstm X-1", "cnn X-1"]}
+    # The first session was cut off while it trained the LSTM, and the second one finished it.
+    write_json(small["outputs"]["full_run_dir"] / RUN_INFO_FILE, [
+        {"gpu": "Tesla P100-PCIE-16GB", "models": ["cnn X-1", "lstm X-1"]},
+        {"gpu": "Tesla T4", "models": ["lstm X-1"]},
+    ])
+    assert model_devices(small, pairs) == {"Tesla T4": ["lstm X-1"], "Tesla P100-PCIE-16GB": ["cnn X-1"]}
 
 
 def test_epoch_lines_are_left_out_of_the_log_but_reasons_are_kept():
@@ -285,6 +516,22 @@ def test_starter_comparison_says_identical_or_how_big_the_difference_is(laptop, 
     assert cnn["test_mean_difference_pct"] == pytest.approx(100 * 0.75 / arrays["cnn_X-1_test"].sum())
     text = match_markdown([lstm, cnn], [])
     assert text.startswith("0 of 2 models") and f"| **no** | 2 of {n} |" in text
+
+
+def test_starter_comparison_works_when_the_laptop_scores_are_all_zero(laptop, small):
+    for cfg in (laptop, small):
+        for name in MODELS:
+            train_channel(cfg, name, "X-1", CPU, quiet)
+    path = save_laptop_scores(laptop)
+    with np.load(path) as z:
+        arrays = {k: z[k] for k in z.files}
+    arrays["cnn_X-1_test"] = np.zeros_like(arrays["cnn_X-1_test"])
+    np.savez_compressed(path, **arrays)
+    lstm, cnn = compare_starters(small)[0]
+    assert lstm["test_mean_difference_pct"] == 0 and np.isnan(cnn["test_mean_difference_pct"])
+    assert cnn["test_mean_difference"] > 0  # the difference itself is still reported
+    text = match_markdown([lstm, cnn], [])
+    assert "| 0 | n/a |" in text and "nan" not in text
 
 
 def test_starter_comparison_refuses_laptop_scores_of_other_settings(laptop, small):
@@ -387,6 +634,7 @@ def report_inputs(small, monkeypatch):
     small["chance_test"]["n_shifts"] = 20
     monkeypatch.setattr("src.full_run.reference_predictions", lambda path, labels: {c: [(60, 70)] for c in labels})
     channels = full_channels(small)
+    save_plan(small)
     score_baselines(small, channels, quiet)
     inp = load_inputs(small, ["X-1"])
     alarms = all_alarms(small, inp, {m: saved_scores(small, inp, m) for m in ("isolation_forest", "pca", "last_value")})
@@ -412,22 +660,80 @@ def test_report_refuses_missing_models_and_says_not_run_yet_only_when_asked(smal
     assert not (small["outputs"]["results_dir"] / "phase7_training_summary.csv").exists()
 
 
-def test_complete_report_on_made_up_channels(laptop, small, monkeypatch):
+@pytest.fixture
+def full(laptop, small, monkeypatch):
+    """A complete run on the made-up channels, all models from one GPU, and the laptop's starter models."""
     channels = report_inputs(small, monkeypatch)
     train_everything(small, channels, CPU, 1.0, quiet)
+    as_if_on_a_gpu(small, [(m, c) for m in MODELS for c in channels])
     for name in MODELS:
         train_channel(laptop, name, "X-1", CPU, quiet)
     save_laptop_scores(laptop)
-    results = small["outputs"]["results_dir"]
     monkeypatch.setattr("src.full_run.starters_twice", lambda summary, earlier: [
         r | {"laptop_tp": 0} for r in starters_twice(summary, summary)])
-    write_rows(results / "phase6_starters_summary.csv", [{"method": "placeholder"}])
+    write_rows(small["outputs"]["results_dir"] / "phase6_starters_summary.csv", [{"method": "placeholder"}])
+    return small, channels
+
+
+@pytest.mark.parametrize("parts, message", [
+    (("checkpoint", "scores", "history"), r"none from the laptop.*CPU: 2 \(lstm X-1, cnn X-1\); Tesla T4: 2"),
+    (("scores",), "2 of 4 deep models are not trained.*lstm X-1, cnn X-1"),
+])
+def test_report_refuses_the_starter_models_of_the_laptop(full, laptop, parts, message):
+    small, channels = full
+    build_report(small, channels)  # fine before the swap
+    for name in MODELS:
+        ours, theirs = output_paths(small, name, "X-1"), output_paths(laptop, name, "X-1")
+        for part in parts:
+            shutil.copy(theirs[part], ours[part])
+    if "checkpoint" in parts:  # same settings, code and data, so only the device gives them away
+        assert unfinished_models(small, channels) == []
+    with pytest.raises(ValueError, match=message):
+        build_report(small, channels)
+
+
+P100 = "Tesla P100-PCIE-16GB"
+
+
+@pytest.mark.parametrize("sessions, found", [
+    ([("Tesla T4", 0, 3), (P100, 3, 4)], rf"Tesla T4: 3 .*{P100}: 1 \(cnn X-2\)"),
+    ([("Tesla T4", 0, 3)], rf"Tesla T4: 3 .*{UNKNOWN_GPU}: 1 \(cnn X-2\)"),
+    ([], rf"{UNKNOWN_GPU}: 4 "),
+], ids=["two GPUs", "one model without a GPU name", "no GPU name at all"])
+def test_report_refuses_models_of_two_gpus_or_of_an_unknown_one(full, sessions, found):
+    small, channels = full
+    (session,) = read_run_info(small)
+    write_json(small["outputs"]["full_run_dir"] / RUN_INFO_FILE, [
+        session | {"gpu": gpu, "models": session["models"][start:end]} for gpu, start, end in sessions])
+    with pytest.raises(ValueError, match=f"must come from one GPU.*Found {found}"):
+        build_report(small, channels)
+
+
+def test_report_refuses_a_run_without_a_gpu(small, monkeypatch):
+    channels = report_inputs(small, monkeypatch)
+    train_everything(small, channels, CPU, 1.0, quiet)
+    with pytest.raises(ValueError, match="must come from one GPU.*Found CPU: 4 "):
+        build_report(small, channels)
+
+
+@pytest.mark.parametrize("baselines_only", [False, True])
+def test_report_checks_the_plan(full, baselines_only):
+    small, channels = full
+    save_plan(small, n_parameters=1)  # every checkpoint is still valid, so only the plan check can notice
+    assert unfinished_models(small, channels) == []
+    with pytest.raises(ValueError, match=r"does not match.*differ for: \['cnn X-2'\]"):
+        build_report(small, channels, baselines_only=baselines_only)
+
+
+def test_complete_report_on_made_up_channels(full):
+    small, channels = full
+    results = small["outputs"]["results_dir"]
     rep = build_report(small, channels)
     text = write_report(small, rep).read_text(encoding="utf-8")
     assert "not run yet" not in text
     for part in ("| LSTM forecaster | static |", "| 1D-CNN autoencoder | dynamic, no sensor check |",
                  "## LSTM against the last-value forecast", "## The starter channels, trained twice", "4 models",
-                 "2 of 2 models give exactly the laptop's scores."):
+                 "0 of 2 models give exactly the laptop's scores.", "one kind of GPU (Tesla T4)"):
         assert part in text, part
     assert len(read_rows(results / "phase7_training_summary.csv")) == 4
     assert len(read_rows(results / "phase7_lstm_vs_last_value.csv")) == 2
