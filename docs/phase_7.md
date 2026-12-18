@@ -6,7 +6,7 @@
 
 ## How to run it
 
-Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (408 tests).
+Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (453 tests).
 
 | Step | Where | Command |
 |---|---|---|
@@ -23,13 +23,15 @@ Until step 3 is done, `report --baselines-only` writes the tables without the de
 | Part | What it does | Why this way |
 |---|---|---|
 | `full_run.full_config` | Same settings, but scores, checkpoints and loss histories go to `results/full_run/`. | The starter results of the earlier phases stay as they are. |
-| `training_plan`, `check_plan` | The plan lists all 162 models, each with a hash of its settings, training code and data files. The Kaggle run compares its own hashes with it before training. | A different copy of the data or code is found before GPU time is used. The report on the laptop needs the same hashes. |
-| `train_everything` | Calls the unchanged `train.train_channel` for every model. It saves after each one, skips finished ones, and starts no new model after 10 hours. | Kaggle only saves a notebook that ends within 12 hours. Ending early keeps the results, and a second run continues from them. |
+| `training_plan`, `check_plan` | The plan lists all 162 models, each with a hash of its settings, training code and data files. `smoke`, `train`, `status` and `report` compare their own hashes with it first. | A different copy of the data or code is found before GPU time is used, and before a table is built. |
+| `smoke_test` | One batch forward and backward through both models with the deterministic options on, each twice from the same seed. Then the plan check. | An operation without a repeatable version, or layers that another PyTorch version describes differently, stop the notebook in the first minutes. |
+| `train_everything` | Calls the unchanged `train.train_channel` for every model. It saves after each one, skips finished ones, and starts no new model after 10 hours. | Kaggle only saves a notebook that ends within 12 hours. Ending early keeps the results, and a second run continues from them, on the same kind of GPU only. |
+| `save_status` | Counts the finished models with `unfinished_models`: settings, code, data and saved scores of each one must fit. Exit code 3 if some are missing. | The notebook's last line uses this count. Counting checkpoint files would also count outdated ones. |
 | `make_deterministic` | Switches on PyTorch's deterministic options before the GPU is used: `use_deterministic_algorithms(True)`, cuDNN deterministic, no cuDNN benchmark, `CUBLAS_WORKSPACE_CONFIG=:4096:8`. | The same GPU should then give the same numbers twice. An operation without a repeatable version raises an error instead of passing unnoticed. |
 | `compare_starters` | Compares the 10 starter models with the laptop's scores, row by row: identical or not, rows that differ, mean and largest difference. Runs at the end of the notebook and again in the report. | It shows how much the machine alone changes the scores. The laptop's scores are committed as one 255 KB file, because Kaggle needs them. |
-| `add_run_info` | Writes the commit, package versions, GPU and deterministic options of each session to `run_info.json`. | The tables can be traced back to one machine and one version of the code. |
+| `add_run_info`, `check_one_gpu` | `run_info.json` holds the commit, versions, GPU, deterministic options and models of each session. The report refuses models of a CPU, of an unknown GPU or of two kinds of GPU. | Laptop and Kaggle starters have the same settings, code and data. Only the device tells them apart, so nothing else would notice a mix. |
 | `score_baselines` | Isolation Forest, PCA and last-value scores for every channel. | They need no GPU. On the laptop they use the package versions in `requirements.txt`. |
-| `build_report` | Finds each detector's alarms once, then counts them for both channel groups. It stops if a deep model is missing or outdated. | Both tables show the same alarms, and the second one only leaves channels out. |
+| `build_report` | Finds each detector's alarms once, then counts them for both channel groups. It stops if the plan does not match, or a deep model is missing or outdated. | Both tables show the same alarms, and the second one only leaves channels out. |
 | `check_starters` | Compares the starter rows of Isolation Forest, PCA, last value and NASA with the Phase 6 file. | These detectors use no GPU, so their rows must be identical. All 40 are. |
 
 **Decided before the run:** all 81 channels are trained on Kaggle, the five starters included, and the tables use only those models. Mixing laptop and Kaggle models would mix machines in one table. The report shows the starters from both next to each other.
@@ -66,6 +68,7 @@ NASA's file gives 87 true positives because it lists P-2 twice. Here P-2 is one 
 ## Checked, and not checked
 
 - A dry run of the notebook on the laptop's CPU, with one epoch per model, trained all 162 models in two sessions. The first stopped at its time limit, and the second continued from its zip file. The full report was then built from it, to test steps 4 and 5. That table showed test scores of one-epoch models. They were deleted, and no setting changed because of them.
-- The final notebook was rehearsed on the laptop's CPU from its fixed commit, with Linux line endings and the real settings, but a short time limit. It accepted the plan, skipped the finished models, trained one new one (LSTM on S-1), compared the starters and packed the zip.
+- The final notebook was rehearsed on the laptop's CPU from its fixed commit, with Linux line endings and the real settings, but a short time limit. Session 1 passed the smoke test, skipped the finished models, trained one new one (LSTM on S-1) and packed the zip. Session 2 found that run both as a folder and as an unpacked zip, continued from it, and verified the same 11 models.
+- Each check around the run was broken on purpose, 32 ways in total, and a test failed every time.
 - Seven of the ten starter models (all five CNNs, the LSTMs of A-4 and D-14) were trained again on the laptop with the deterministic options on. All scores are identical to the earlier ones, so the options themselves change nothing on a CPU.
 - Not checked: the notebook on Kaggle itself, the training time on a T4, whether two GPU runs give identical numbers, and how far the Kaggle starter scores are from the laptop's. The notebook measures the last one.
