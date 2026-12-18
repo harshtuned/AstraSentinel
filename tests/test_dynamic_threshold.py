@@ -4,6 +4,7 @@ Small cases are worked out by hand. The last part feeds NASA's own predictions t
 port and compares it with the smoothed errors, ranges and counts NASA saved.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +22,7 @@ from src.thresholding import (
     ewma,
     find_z,
     prune_ranges,
+    _alarms_above,
     rows_to_ignore,
     smooth_scores,
     window_layout,
@@ -176,6 +178,74 @@ def test_find_z_counts_ranges_with_99_rows_on_each_side(s, gap, z):
     e = np.full(3000, 0.1)
     e[500 + gap * np.arange(6)] = 1.0
     assert find_z(e, e.mean(), e.std(), s) == z
+
+
+def raised(k, n=3000):
+    """n scores of 0.1, with k neighbours raised to 1.0. Those are sqrt((n - k) / k) std above the mean."""
+    e = np.full(n, 0.1)
+    e[1000 : 1000 + k] = 1.0
+    return e
+
+
+@pytest.mark.parametrize("k, height, z", [
+    (420, 2.478, 12.0),  # below the lowest candidate, so none qualifies
+    (411, 2.510, 2.5),
+    (305, 2.973, 2.5),
+    (290, 3.057, 3.0),
+    (230, 3.470, 3.0),
+    (220, 3.555, 3.5),
+])
+def test_z_candidates_start_at_2_5_and_go_up_in_steps_of_0_5(s, k, height, z):
+    # Every z below the height removes the same rows, so the highest candidate below it wins.
+    e = raised(k)
+    assert (1.0 - e.mean()) / e.std() == pytest.approx(height, abs=5e-4)
+    assert find_z(e, e.mean(), e.std(), s) == z
+
+
+@pytest.mark.parametrize("k, change, z", [(420, {"z_min": 2.0}, 2.0), (411, {"z_min": 2.6}, 12.0),
+                                          (230, {"z_step": 0.25}, 3.25)])
+def test_z_candidates_follow_the_settings(s, k, change, z):
+    e = raised(k)
+    assert find_z(e, e.mean(), e.std(), replace(s, **change)) == z
+
+
+def test_alarms_reach_100_rows_to_each_side(s):
+    e = np.full(1000, 0.1)
+    e[500:503] = 1.0
+    nothing_before = np.zeros(1000, dtype=bool)
+    alarm, _ = _alarms_above(e, 0.5, -np.inf, 0, nothing_before, s)
+    assert np.flatnonzero(alarm).tolist() == list(range(400, 603))
+    alarm, _ = _alarms_above(e, 0.5, -np.inf, 0, nothing_before, replace(s, error_buffer=30))
+    assert np.flatnonzero(alarm).tolist() == list(range(470, 533))
+    alarm, _ = _alarms_above(e, 0.5, -np.inf, 450, nothing_before, s)  # rows before 450 are already decided
+    assert np.flatnonzero(alarm).tolist() == list(range(450, 603))
+
+
+def test_the_buffer_in_a_whole_file(s):
+    # 1500 scores: one window over the whole file, so no batch border cuts the buffer.
+    x = noisy(1500)
+    x[900:930] = 1.0
+    out = run(x, s)
+    over = np.flatnonzero(out.smoothed >= out.upper)
+    assert out.ranges == [(250 + over[0] - 100, 250 + over[-1] + 100)]
+
+
+@pytest.mark.parametrize("rest_max, kept", [(0.86, True), (0.88, False)])
+def test_a_peak_must_stand_13_percent_above_the_rest(s, rest_max, kept):
+    # A peak of 1.0: the step to 0.86 is 14% and to 0.88 it is 12%.
+    e = np.zeros(50)
+    e[20] = 1.0
+    assert prune_ranges([(18, 22)], e, rest_max, s.prune) == ([(18, 22)] if kept else [])
+
+
+def test_the_prune_setting_decides_about_a_whole_file(s):
+    x = noisy(1500, level=1.0)
+    x[900:930] = 1.6
+    step = run(x, s).largest_step
+    assert 0 < step < 1
+    assert run(x, replace(s, prune=step * 0.99)).ranges
+    assert run(x, replace(s, prune=step)).ranges  # a step of exactly p is enough
+    assert run(x, replace(s, prune=step * 1.01)).ranges == []
 
 
 def test_pruning_by_hand():

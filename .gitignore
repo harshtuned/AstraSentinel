@@ -11,3 +11,6 @@ data/
 results/scores/
 # Deep-model checkpoints: large, rebuilt by the scripts
 results/checkpoints/
+# The same for the run on every channel
+results/full_run/scores/
+results/full_run/checkpoints/

@@ -14,10 +14,12 @@ from src.compare import (
     CHANCE_COLUMNS,
     NO_CHECK,
     SAVED_METHODS,
+    TABLE_METHODS,
     Inputs,
     build_rows,
     check_static_is_unchanged,
     load_inputs,
+    pruning_table,
     random_detector_scores,
     run_detector,
 )
@@ -143,3 +145,13 @@ def test_table_has_the_chance_columns(cfg, inp, scores):
     assert "| Row F1 by chance | Chance percentile | Flooded channels |" in header
     assert header.count("|") == line.count("|") == body.count("|")
     assert f"{row['chance_percentile']:.1f}" in body
+
+
+def test_pruning_table_shows_na_when_no_window_crossed_its_threshold():
+    rows = [{"method": m, "threshold": "dynamic", "windows_over_threshold": 0, "windows_after_pruning": 0,
+             "largest_peak_step": float("nan")} for m in TABLE_METHODS for _ in range(2)]
+    rows[0] |= {"windows_over_threshold": 3, "windows_after_pruning": 1, "largest_peak_step": 0.205}
+    lines = pruning_table(rows).splitlines()
+    assert lines[2] == "| Isolation Forest | 3 | 1 | 20.5% |"  # nan of the other channel is ignored
+    assert lines[3] == "| PCA | 0 | 0 | n/a |"
+    assert "nan" not in pruning_table(rows)

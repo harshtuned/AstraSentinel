@@ -14,8 +14,10 @@ Run from the repo root, in any order:
 from __future__ import annotations
 
 import argparse
+import math
 from collections import Counter
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -95,8 +97,9 @@ class Inputs:
         return self.rows[chan].test[:, 0].astype(np.float64)
 
 
-def load_inputs(cfg: dict) -> Inputs:
-    channels = list(cfg["starter_channels"])
+def load_inputs(cfg: dict, channels: list[str] | None = None) -> Inputs:
+    """Labels and rows of the given channels (default: the starter channels)."""
+    channels = list(cfg["starter_channels"] if channels is None else channels)
     labels = parse_labels(cfg["paths"]["labels_csv"], merge_p2=cfg["data"]["merge_p2"])
     return Inputs(channels, labels, {c: load_channel_rows(cfg, c) for c in channels}, cfg["data"]["window"])
 
@@ -167,16 +170,39 @@ def score_detector(cfg: dict, inp: Inputs, method: str, name: str, ranges: dict[
     return summary, per_channel
 
 
-def run_detector(cfg: dict, inp: Inputs, method: str, threshold: str, scores: Scores, *, seed: int | str = "",
-                 sensor_check: bool | None = None, name: str | None = None) -> tuple[dict, list[dict]]:
-    """Threshold one set of scores and score the ranges. sensor_check: None = as in the config."""
+@dataclass(frozen=True)
+class Alarms:
+    """One detector's predicted ranges on every channel, before any label is looked at."""
+
+    method: str
+    name: str  # the threshold as shown in the tables
+    seed: int | str  # random detector only, else ""
+    ranges: dict[str, list[Range]]
+    notes: dict[str, dict]
+
+
+def find_alarms(cfg: dict, inp: Inputs, method: str, threshold: str, scores: Scores, *, seed: int | str = "",
+                sensor_check: bool | None = None, name: str | None = None) -> Alarms:
+    """Threshold one set of scores on every channel. sensor_check: None = as in the config."""
     if sensor_check is None:
         sensor_check = method in cfg["threshold"]["dynamic"]["sensor_check"]
     ranges, notes = {}, {}
     for chan in inp.channels:
         sensor = inp.sensor(chan) if sensor_check else None
         ranges[chan], notes[chan] = detect(cfg, threshold, *scores[chan], inp.window, sensor)
-    return score_detector(cfg, inp, method, name or threshold, ranges, seed, notes)
+    return Alarms(method, name or threshold, seed, ranges, notes)
+
+
+def score_alarms(cfg: dict, inp: Inputs, alarms: Alarms) -> tuple[dict, list[dict]]:
+    """Score the alarms on the channels of `inp`, which may be fewer than the alarms cover."""
+    return score_detector(cfg, inp, alarms.method, alarms.name, alarms.ranges, alarms.seed, alarms.notes)
+
+
+def run_detector(cfg: dict, inp: Inputs, method: str, threshold: str, scores: Scores, *, seed: int | str = "",
+                 sensor_check: bool | None = None, name: str | None = None) -> tuple[dict, list[dict]]:
+    """Threshold one set of scores and score the ranges."""
+    return score_alarms(cfg, inp, find_alarms(cfg, inp, method, threshold, scores, seed=seed,
+                                              sensor_check=sensor_check, name=name))
 
 
 def check_static_is_unchanged(summary: list[dict], phase5: list[dict]) -> None:
@@ -190,33 +216,52 @@ def check_static_is_unchanged(summary: list[dict], phase5: list[dict]) -> None:
             raise ValueError(f"{row['method']} {row['stat']}: static results differ from Phase 5 in {bad}")
 
 
-def build_rows(cfg: dict, inp: Inputs, scores: dict[str, Scores]) -> tuple[list[dict], list[dict], list[dict]]:
-    """Both thresholds on every detector: (table rows, rows per channel, rows without the sensor check).
+def all_alarms(cfg: dict, inp: Inputs, scores: dict[str, Scores]) -> list[Alarms]:
+    """Both thresholds on every detector, in table order. A method without scores is left out.
 
-    The detectors of the config's sensor_check list are run a second time without it. All of
-    those rows are returned, and the SHOWN_WITHOUT_CHECK ones are in the table too."""
-    summary, per_channel, unchecked = [], [], []
+    The detectors of the config's sensor_check list are run a second time without it."""
+    out = []
     for method in TABLE_METHODS:
+        if method != "random" and method not in scores:
+            continue
         for threshold in THRESHOLDS:
-            if method != "random":
-                row, chans = run_detector(cfg, inp, method, threshold, scores[method])
-                summary.append(row)
-                per_channel.extend(chans)
-                continue
-            per_seed, flooded = [], Counter()
-            for seed in cfg["random_detector"]["seeds"]:
-                row, chans = run_detector(cfg, inp, method, threshold, random_detector_scores(inp, seed), seed=seed)
-                per_seed.append(row)
-                per_channel.extend(chans)
-                flooded.update(r["chan"] for r in chans if r["flooded"])
-            summary.extend(mean_and_std(method, threshold, per_seed, flooded, CHANCE_FIELDS))
+            if method == "random":
+                out += [find_alarms(cfg, inp, method, threshold, random_detector_scores(inp, seed), seed=seed)
+                        for seed in cfg["random_detector"]["seeds"]]
+            else:
+                out.append(find_alarms(cfg, inp, method, threshold, scores[method]))
         if method in cfg["threshold"]["dynamic"]["sensor_check"]:
-            row, chans = run_detector(cfg, inp, method, "dynamic", scores[method], sensor_check=False, name=NO_CHECK)
-            unchecked.append(row)
+            out.append(find_alarms(cfg, inp, method, "dynamic", scores[method], sensor_check=False, name=NO_CHECK))
+    return out
+
+
+def score_all(cfg: dict, inp: Inputs, alarms: list[Alarms]) -> tuple[list[dict], list[dict], list[dict]]:
+    """(table rows, rows per channel, rows without the sensor check) on the channels of `inp`.
+
+    The seeds of the random detector become one mean row and one std row. All rows without the
+    sensor check are returned, and the SHOWN_WITHOUT_CHECK ones are in the table too."""
+    summary, per_channel, unchecked = [], [], []
+    for (method, name), group in groupby(alarms, key=lambda a: (a.method, a.name)):
+        rows, flooded = [], Counter()
+        for one in group:
+            row, chans = score_alarms(cfg, inp, one)
+            rows.append(row)
             per_channel.extend(chans)
-            if method in SHOWN_WITHOUT_CHECK:
-                summary.append(row)
+            flooded.update(r["chan"] for r in chans if r["flooded"])
+        if method == "random":
+            summary.extend(mean_and_std(method, name, rows, flooded, CHANCE_FIELDS))
+            continue
+        (row,) = rows
+        if name == NO_CHECK:
+            unchecked.append(row)
+        if name != NO_CHECK or method in SHOWN_WITHOUT_CHECK:
+            summary.append(row)
     return summary, per_channel, unchecked
+
+
+def build_rows(cfg: dict, inp: Inputs, scores: dict[str, Scores]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Both thresholds on every detector, found and scored on the same channels."""
+    return score_all(cfg, inp, all_alarms(cfg, inp, scores))
 
 
 def build_report(cfg: dict) -> dict:
@@ -253,7 +298,8 @@ def pruning_table(per_channel: list[dict]) -> str:
         crossed, kept = (sum(r[f] for r in rows) for f in PRUNING_FIELDS[:2])
         step = float(np.fmax.reduce([r["largest_peak_step"] for r in rows]))
         name = METHOD_NAMES[method] + (" (all 20 seeds together)" if method == "random" else "")
-        lines.append(f"| {name} | {crossed} | {kept} | {100 * step:.1f}% |")
+        largest = "n/a" if math.isnan(step) else f"{100 * step:.1f}%"  # nan: no window crossed its threshold
+        lines.append(f"| {name} | {crossed} | {kept} | {largest} |")
     return "\n".join(lines)
 
 

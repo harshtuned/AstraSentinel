@@ -16,6 +16,7 @@ outputs:                              # folders the scripts write; created when 
   checkpoints_dir: results/checkpoints  # one deep-model checkpoint per model and channel (gitignored)
   loss_history_dir: results/loss_history  # one loss history per model and channel (committed)
   figures_dir: results/figures        # plots written by scripts (committed)
+  full_run_dir: results/full_run      # scores, checkpoints and loss histories of the run on every channel
 
 data:
   window: 250          # W: rows in one window; item i is the score for raw row t = i + W
@@ -28,6 +29,9 @@ data:
     MSL: 55
 
 starter_channels: [A-4, P-1, T-1, C-1, D-14]
+
+full_run:              # every labelled channel, trained on a Kaggle GPU (src/full_run.py)
+  max_hours: 10        # start no new model after this; Kaggle only saves a notebook that ends within 12 hours
 
 threshold:
   static:
