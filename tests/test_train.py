@@ -24,6 +24,7 @@ from src.train import (
     make_datasets,
     output_paths,
     predict,
+    require_finished,
     score_dataset,
     train_all,
     train_channel,
@@ -404,6 +405,30 @@ def test_resume_skips_finished_channels_and_retrains_when_something_changed(tmp_
     changed["deep"]["max_epochs"] = 3
     runs = train_all(changed, ["cnn"], ["X-1", "X-2"], torch.device("cpu"), log=quiet)
     assert [r.status for r in runs] == ["trained", "trained"]
+
+
+def test_report_refuses_results_from_other_settings_or_layers(tmp_path, monkeypatch):
+    cfg = small_cfg(tmp_path, {"X-1": (made_up_channel(1, 400), made_up_channel(2, 300))}, max_epochs=1)
+    data = load_channel_data(cfg, "X-1")
+    with pytest.raises(ValueError, match="not trained with the current settings"):
+        require_finished(cfg, "cnn", data)  # nothing trained yet
+    train_channel(cfg, "cnn", "X-1", torch.device("cpu"), log=quiet)
+    assert require_finished(cfg, "cnn", data)["epochs_run"] == 1
+
+    changed = copy.deepcopy(cfg)
+    changed["deep"]["max_epochs"] = 2
+    with pytest.raises(ValueError, match="not trained with the current settings"):
+        require_finished(changed, "cnn", data)
+
+    # A change in the model code alone: same config, same shapes, one activation swapped.
+    def build_with_other_layers(cfg, name, n_features):
+        model = build_model(cfg, name, n_features)
+        model.net[1] = torch.nn.Tanh()
+        return model
+
+    monkeypatch.setattr("src.train.build_model", build_with_other_layers)
+    with pytest.raises(ValueError, match="not trained with the current settings"):
+        require_finished(cfg, "cnn", data)
 
 
 def test_tests_never_write_to_the_repo_results(cfg, tmp_path):

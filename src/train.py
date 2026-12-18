@@ -6,7 +6,7 @@ For each channel:
   training, early stopping or the threshold.
 - the array is reduced to column 0 plus the flags that channel_feature_mask keeps (F
   columns), then windows are built lazily by src.dataset.WindowDataset;
-- Adam, MSE loss, batches of 64, at most 35 epochs. Only training batches are shuffled.
+- Adam, MSE loss, batches of 64, at most 100 epochs. Only training batches are shuffled.
   Early stopping: stop when the validation loss has not improved by at least 0.0003 for
   10 epochs, then restore the weights of the epoch with the lowest validation loss
   (which may be an epoch that improved by less than 0.0003);
@@ -327,6 +327,9 @@ def run_settings(cfg: dict, name: str, data: ChannelData) -> dict:
         "training": {k: deep[k] for k in ("learning_rate", "batch_size", "max_epochs", "patience",
                                           "min_delta", "score_batch_size")},
         "architecture": deep[name],
+        # Kernel sizes, strides and padding are set in src/model.py, not in the config. Without
+        # this line, changing them would leave old checkpoints looking finished.
+        "layers": repr(build_model(cfg, name, data.n_features)),
         "mask": [int(i) for i in np.flatnonzero(data.mask)],
         "train_sha256": data.train_sha256,
         "test_sha256": data.test_sha256,
@@ -380,6 +383,17 @@ def _is_finished(paths: dict[str, Path], fp: str, log) -> bool:
     if not paths["history"].is_file():
         _write_history(paths["history"], ckpt["history"], ckpt["best_epoch"])
     return True
+
+
+def require_finished(cfg: dict, name: str, data: ChannelData) -> dict:
+    """The channel's checkpoint, or an error if it is missing or was trained with other settings,
+    other layers or other data, so a report can never mix old results with new settings."""
+    paths = output_paths(cfg, name, data.chan)
+    reasons: list[str] = []
+    if not _is_finished(paths, fingerprint(run_settings(cfg, name, data)), reasons.append):
+        raise ValueError(f"{name} {data.chan} is not trained with the current settings. "
+                         f"Run `python -m src.train train` first. {' '.join(reasons).strip()}")
+    return load_checkpoint(paths["checkpoint"])
 
 
 HISTORY_FIELDS = ["epoch", "train_loss", "val_loss", "seconds", "best_epoch"]
@@ -682,6 +696,9 @@ def build_report(cfg: dict) -> dict:
     rows_by_chan = {chan: load_channel_rows(cfg, chan) for chan in channels}
     data_by_chan = {chan: load_channel_data(cfg, chan) for chan in channels}
 
+    checkpoints = {(name, chan): require_finished(cfg, name, data_by_chan[chan])
+                   for name in MODELS for chan in channels}
+
     summary: dict[str, list[dict]] = {}
     per_channel: list[dict] = []
     detections: dict[tuple[str, str], tuple[float, list]] = {}
@@ -757,7 +774,7 @@ def build_report(cfg: dict) -> dict:
     training = []
     for name in MODELS:
         for chan in channels:
-            ckpt = load_checkpoint(output_paths(cfg, name, chan)["checkpoint"])
+            ckpt = checkpoints[(name, chan)]
             saved_val = load_saved_scores(cfg, name, chan)["val_scores"]
             if not math.isclose(float(np.mean(np.square(saved_val))), ckpt["best_val_loss"], rel_tol=1e-5):
                 raise ValueError(f"{name} {chan}: saved validation scores do not match the checkpoint")
@@ -956,6 +973,8 @@ def write_report(cfg: dict) -> dict:
         f"{t['per_channel']}\n\n"
         "## LSTM against the last-value forecast (validation rows of the training file)\n\n"
         f"{t['comparison']}\n\n"
+        "The LSTM and the last-value rule both forecast row t without seeing it. The CNN's window includes "
+        "row t, so its column is a reconstruction error and not a forecast error.\n\n"
         "## Training\n\n"
         f"{t['training']}\n\n"
         "Figures: `figures/phase5_loss_curves.png`, `figures/phase5_A-4_lstm.png`, `figures/phase5_A-4_cnn.png`.\n",

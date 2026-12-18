@@ -14,15 +14,18 @@ Conv1d expects (batch, channels, time), so the CNN transposes its input. A resha
 give the right shape but put values from different rows and columns into the same
 "time step", silently, so it is never used.
 
-Shape of the CNN with W = 250 (kernel 7 / stride 5 / padding 3 down, kernel 5 / stride 5 up):
-    (F, 250) -> Conv1d + ReLU -> (32, 50) -> Conv1d -> (8, 10), the 80-number bottleneck
+Shape of the CNN with W = 250 (every down and up layer has kernel 5 and stride 5):
+    (F, 250) -> Conv1d + ReLU -> (32, 50) -> Conv1d + ReLU -> (16, 10)
+    -> flatten, Linear -> 32 numbers, the bottleneck -> Linear + ReLU, unflatten -> (16, 10)
     -> ConvTranspose1d + ReLU -> (32, 50) -> ConvTranspose1d + ReLU -> (16, 250)
-    -> Conv1d(kernel 7, padding 3) -> (1, 250)
-A down layer with kernel 7, stride 5 and padding 3 covers input positions 5i-3..5i+3 for
-output i, so the last input position of each down layer is not read: position 249 of a
-250-row window and position 49 of the 50-step layer. As a result the last output position
-depends only on window positions 207..243 (rows t-42..t-6). It still compares that output
-with sensor[t], so the CNN's score is in effect a forecast error from earlier rows.
+    -> Conv1d(kernel 1) -> (1, 250)
+- Kernel = stride, so the steps tile the window: each row is read exactly once and none is
+  skipped. The dense bottleneck then mixes all of them, so every output position, including
+  the scored last one, depends on every row of the window, row t included.
+- No layer pads. The scored row is at the edge of the window, exactly where padding would
+  mix made-up zeros into its value.
+- 32 numbers for a whole window are too few to copy it, so the model has to learn what
+  normal windows look like.
 """
 
 from __future__ import annotations
@@ -33,9 +36,7 @@ from torch import nn
 MODELS = ("lstm", "cnn")
 WINDOW_MODE = {"lstm": "forecast", "cnn": "reconstruct"}
 
-CNN_KERNEL = 7  # down layers and the last layer
-CNN_STRIDE = 5  # down and up layers; the up kernel equals the stride, so up layers never overlap
-CNN_PADDING = 3
+CNN_STEP = 5  # kernel and stride of every down and up layer, so steps neither overlap nor skip a row
 
 
 class LSTMForecaster(nn.Module):
@@ -72,44 +73,53 @@ class LSTMForecaster(nn.Module):
 class CNNAutoencoder(nn.Module):
     """1D convolutional autoencoder that reconstructs column 0 over the whole window.
 
-    forward(x) takes (batch, W, F) and returns (batch, W). W must be a multiple of 25,
-    because the two down layers each divide the length by 5 and the two up layers each
-    multiply it by 5.
+    forward(x) takes (batch, W, F) and returns (batch, W). W is fixed when the model is built,
+    because the dense bottleneck needs a fixed length. It must be a multiple of 25: the two
+    down layers each divide the length by 5 and the two up layers each multiply it by 5.
     """
 
     window_mode = "reconstruct"
 
-    def __init__(self, n_features: int, encoder_channels: list[int], decoder_channels: list[int]) -> None:
+    def __init__(self, n_features: int, window: int, encoder_channels: list[int], bottleneck: int,
+                 decoder_channels: list[int]) -> None:
         super().__init__()
         _check_positive_int(n_features, "n_features")
+        _check_positive_int(window, "window")
+        _check_positive_int(bottleneck, "bottleneck")
+        if window % CNN_STEP**2:
+            raise ValueError(f"the CNN needs a window that is a multiple of {CNN_STEP**2}, got {window}")
         if len(encoder_channels) != 2 or len(decoder_channels) != 2:
             raise ValueError("the CNN has exactly two down layers and two up layers")
         for c in (*encoder_channels, *decoder_channels):
             _check_positive_int(c, "a channel count")
         e1, e2 = encoder_channels
         d1, d2 = decoder_channels
+        steps = window // CNN_STEP**2  # 10 for W = 250
         self.n_features = n_features
+        self.window = window
         self.net = nn.Sequential(
-            nn.Conv1d(n_features, e1, CNN_KERNEL, stride=CNN_STRIDE, padding=CNN_PADDING),
+            nn.Conv1d(n_features, e1, CNN_STEP, stride=CNN_STEP),
             nn.ReLU(),
-            nn.Conv1d(e1, e2, CNN_KERNEL, stride=CNN_STRIDE, padding=CNN_PADDING),  # bottleneck, no ReLU
-            nn.ConvTranspose1d(e2, d1, CNN_STRIDE, stride=CNN_STRIDE),
+            nn.Conv1d(e1, e2, CNN_STEP, stride=CNN_STEP),
             nn.ReLU(),
-            nn.ConvTranspose1d(d1, d2, CNN_STRIDE, stride=CNN_STRIDE),
+            nn.Flatten(),
+            nn.Linear(e2 * steps, bottleneck),
+            nn.Linear(bottleneck, e2 * steps),
             nn.ReLU(),
-            nn.Conv1d(d2, 1, CNN_KERNEL, padding=CNN_PADDING),
+            nn.Unflatten(1, (e2, steps)),
+            nn.ConvTranspose1d(e2, d1, CNN_STEP, stride=CNN_STEP),
+            nn.ReLU(),
+            nn.ConvTranspose1d(d1, d2, CNN_STEP, stride=CNN_STEP),
+            nn.ReLU(),
+            nn.Conv1d(d2, 1, 1),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         _check_input(x, self.n_features)
+        if x.shape[1] != self.window:
+            raise ValueError(f"this CNN was built for windows of {self.window} rows, got {x.shape[1]}")
         # (batch, W, F) -> (batch, F, W): each window row becomes one time step of F channels.
-        out = self.net(x.transpose(1, 2)).squeeze(1)
-        if out.shape[1] != x.shape[1]:
-            raise ValueError(
-                f"the CNN turned a window of {x.shape[1]} rows into {out.shape[1]}; "
-                "the window must be a multiple of 25"
-            )
-        return out
+        return self.net(x.transpose(1, 2)).squeeze(1)
 
     def predict_row(self, x: torch.Tensor) -> torch.Tensor:
         """Reconstruction of the window's last row, which is the scored row t: (batch,)."""
@@ -134,7 +144,8 @@ def build_model(cfg: dict, name: str, n_features: int) -> LSTMForecaster | CNNAu
         return LSTMForecaster(n_features, p["hidden"], p["layers"], p["dropout"])
     if name == "cnn":
         p = deep["cnn"]
-        return CNNAutoencoder(n_features, list(p["encoder_channels"]), list(p["decoder_channels"]))
+        return CNNAutoencoder(n_features, cfg["data"]["window"], list(p["encoder_channels"]),
+                              p["bottleneck"], list(p["decoder_channels"]))
     raise ValueError(f"model must be one of {MODELS}, got {name!r}")
 
 

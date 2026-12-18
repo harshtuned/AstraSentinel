@@ -48,7 +48,7 @@ random_detector:       # uniform random scores through the same threshold and sc
 deep:                  # LSTM forecaster and 1D-CNN autoencoder: one setting for every channel, never tuned
   learning_rate: 1.0e-3  # Adam
   batch_size: 64       # training windows per step; the last, smaller batch is kept (D-12 has 49 windows)
-  max_epochs: 35
+  max_epochs: 100      # was 35; raised because several validation losses were still falling at epoch 35
   patience: 10         # stop when validation loss has not improved by at least min_delta for this many epochs
   min_delta: 3.0e-4
   score_batch_size: 512  # windows per forward pass when scoring; changes speed, and scores only in float rounding
@@ -56,9 +56,10 @@ deep:                  # LSTM forecaster and 1D-CNN autoencoder: one setting for
     hidden: 80
     layers: 2
     dropout: 0.3       # between the two LSTM layers, and on the last time step before the linear layer
-  cnn:                 # needs a window that is a multiple of 25 (250 -> 50 -> 10 -> 50 -> 250)
-    encoder_channels: [32, 8]   # Conv1d, kernel 7, stride 5, padding 3; bottleneck 8 x 10 = 80 numbers
-    decoder_channels: [32, 16]  # ConvTranspose1d, kernel 5, stride 5; then Conv1d(16, 1, kernel 7, padding 3)
+  cnn:                 # needs a window that is a multiple of 25 (250 -> 50 -> 10 -> 50 -> 250); no layer pads
+    encoder_channels: [32, 16]  # Conv1d, kernel 5, stride 5
+    bottleneck: 32              # dense layer: the whole window is squeezed into this many numbers
+    decoder_channels: [32, 16]  # ConvTranspose1d, kernel 5, stride 5; then Conv1d(16, 1, kernel 1)
   overfit:             # step a: a bug check, not training. Dropout off, full batch, Adam at learning_rate
     n_windows: 16      # evenly spaced over A-4's training windows
     steps: 2000

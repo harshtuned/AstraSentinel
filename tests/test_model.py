@@ -41,7 +41,7 @@ class ReshapeCNN(CNNAutoencoder):
 
 @pytest.mark.parametrize(
     "chan, n_features, lstm_params, cnn_params",
-    [("A-4", 18, 83921, 9865), ("T-1", 3, 79121, 6505)],
+    [("A-4", 18, 83921, 21105), ("T-1", 3, 79121, 18705)],
 )
 def test_parameter_counts(cfg, chan, n_features, lstm_params, cnn_params):
     f = int(channel_feature_mask(cfg, chan).sum())  # column 0 plus the kept flags
@@ -75,18 +75,21 @@ def test_cnn_layer_shapes(cfg):
     cnn = build_model(cfg, "cnn", 18)
     shapes = []
     hooks = [m.register_forward_hook(lambda m, i, o: shapes.append(tuple(o.shape[1:])))
-             for m in cnn.net if not isinstance(m, torch.nn.ReLU)]
+             for m in cnn.net if not isinstance(m, (torch.nn.ReLU, torch.nn.Flatten))]
     cnn(torch.randn(2, W, 18))
     for h in hooks:
         h.remove()
-    assert shapes == [(32, 50), (8, 10), (32, 50), (16, 250), (1, 250)]  # bottleneck: 8 x 10 = 80
+    # Conv1d, Conv1d, bottleneck, dense back up, unflatten, two ConvTranspose1d, Conv1d(kernel 1)
+    assert shapes == [(32, 50), (16, 10), (32,), (160,), (16, 10), (32, 50), (16, 250), (1, 250)]
 
 
-def test_cnn_needs_a_window_that_is_a_multiple_of_25(cfg):
-    cnn = build_model(cfg, "cnn", 3)
+def test_cnn_window_length_is_checked():
+    cnn = CNNAutoencoder(3, 50, [32, 16], 32, [32, 16])
     assert cnn(torch.randn(2, 50, 3)).shape == (2, 50)
+    with pytest.raises(ValueError, match="built for windows of 50 rows"):
+        cnn(torch.randn(2, 75, 3))
     with pytest.raises(ValueError, match="multiple of 25"):
-        cnn(torch.randn(2, 240, 3))
+        CNNAutoencoder(3, 240, [32, 16], 32, [32, 16])
 
 
 @pytest.mark.parametrize("name", ["lstm", "cnn"])
@@ -104,51 +107,140 @@ def test_bad_settings_raise(cfg):
     with pytest.raises(ValueError):
         LSTMForecaster(3, 80, 2, 1.0)
     with pytest.raises(ValueError):
-        CNNAutoencoder(3, [32], [32, 16])
+        CNNAutoencoder(3, W, [32], 32, [32, 16])
+    with pytest.raises(ValueError):
+        CNNAutoencoder(3, W, [32, 16], 0, [32, 16])
     with pytest.raises(ValueError, match="model must be one of"):
         build_model(cfg, "gru", 3)
+
+
+# ---------------------------------------------------------------- each model sees the most recent row
+
+
+class EarlierCNN(torch.nn.Module):
+    """The two earlier CNN layouts, kept only to show that the checks below reject them.
+
+    Version 1: down layers with kernel 7, stride 5, padding 3. Output step i reads input
+    positions 5i-3..5i+3, so the last position of each down layer's input is never read.
+    Version 2: down layers with kernel 5, stride 5, no padding, so row t is read. But without
+    a dense layer each output position only sees its own 25-row block.
+    Both end in a kernel-7 layer with padding 3, which mixes zeros into the scored position.
+    """
+
+    def __init__(self, version, n_features):
+        super().__init__()
+        kernel, pad = {1: (7, 3), 2: (5, 0)}[version]
+        self.net = torch.nn.Sequential(
+            torch.nn.Conv1d(n_features, 32, kernel, stride=5, padding=pad),
+            torch.nn.ReLU(),
+            torch.nn.Conv1d(32, 8, kernel, stride=5, padding=pad),
+            torch.nn.ConvTranspose1d(8, 32, 5, stride=5),
+            torch.nn.ReLU(),
+            torch.nn.ConvTranspose1d(32, 16, 5, stride=5),
+            torch.nn.ReLU(),
+            torch.nn.Conv1d(16, 1, 7, padding=3),
+        )
+
+    def forward(self, x):
+        return self.net(x.transpose(1, 2)).squeeze(1)
+
+    def predict_row(self, x):
+        return self(x)[:, -1]
+
+
+def windows_changed_by_row(model, row, n_features=18, n_windows=8):
+    """Change one input row in each of 8 random windows. In how many does the prediction for
+    the scored row t change?"""
+    set_seed(0)
+    x = torch.randn(n_windows, W, n_features)
+    moved = x.clone()
+    moved[:, row] += 1.0
+    model.eval()
+    with torch.no_grad():
+        return int((model.predict_row(moved) != model.predict_row(x)).sum())
+
+
+def test_lstm_prediction_for_row_t_uses_row_t_minus_1(cfg):
+    set_seed(0)
+    lstm = build_model(cfg, "lstm", 18)
+    assert windows_changed_by_row(lstm, W - 1) == 8  # the window ends at row t-1
+
+
+@pytest.mark.parametrize("row", [0, 125, 249])
+def test_cnn_last_position_uses_the_first_middle_and_last_row(cfg, row):
+    set_seed(0)
+    cnn = build_model(cfg, "cnn", 18)
+    assert windows_changed_by_row(cnn, row) == 8  # row 249 of the window is row t
+
+
+@pytest.mark.parametrize("version, changed", [(1, [0, 0, 0]), (2, [0, 0, 8])])
+def test_both_earlier_cnn_layouts_fail_that_check(version, changed):
+    set_seed(0)
+    old = EarlierCNN(version, 18)
+    assert [windows_changed_by_row(old, row) for row in (0, 125, 249)] == changed
+
+
+def test_cnn_last_position_depends_on_every_row_of_the_window(cfg):
+    set_seed(0)
+    assert window_rows_read_by(build_model(cfg, "cnn", 18), W - 1, 18) == list(range(W))
+    # What the last position could see before: rows t-42..t-6, then only the last 25 rows.
+    assert window_rows_read_by(EarlierCNN(1, 18), W - 1, 18) == list(range(207, 244))
+    assert window_rows_read_by(EarlierCNN(2, 18), W - 1, 18) == list(range(225, 250))
+
+
+def test_no_cnn_layer_pads(cfg):
+    convs = [m for m in build_model(cfg, "cnn", 18).modules()
+             if isinstance(m, (torch.nn.Conv1d, torch.nn.ConvTranspose1d))]
+    assert len(convs) == 5
+    assert all(m.padding == (0,) for m in convs)
+    assert convs[-1].kernel_size == (1,)
 
 
 # ---------------------------------------------------------------- transpose, not reshape
 
 
-def test_cnn_last_position_reads_window_rows_207_to_243(cfg):
-    """The score of row t uses the reconstruction at the window's last position (row t).
-    Kernel 7, stride 5, padding 3 never reads the last input position of a down layer, so
-    that output depends on window positions 207..243 only: rows t-42 to t-6."""
-    cnn = build_model(cfg, "cnn", 18)
-    assert window_rows_read_by(cnn, W - 1, 18) == list(range(207, 244))
+def first_layer_input(model, x):
+    """What the first Conv1d is given, shape (batch, F, W)."""
+    seen = []
+    hook = model.net[0].register_forward_pre_hook(lambda module, args: seen.append(args[0].detach()))
+    model(x)
+    hook.remove()
+    return seen[0]
 
 
-def test_cnn_middle_position_reads_nearby_rows_only(cfg):
+def rows_read_by_first_layer_step(model, step, n_features):
+    """Window rows that change output step `step` of the first Conv1d (non-zero gradient)."""
+    seen = []
+    hook = model.net[0].register_forward_hook(lambda module, args, out: seen.append(out))
+    set_seed(0)
+    x = torch.randn(8, W, n_features, requires_grad=True)
+    model(x)
+    hook.remove()
+    seen[0][:, :, step].sum().backward()
+    return torch.nonzero(x.grad.abs().sum(dim=(0, 2))).flatten().tolist()
+
+
+def test_cnn_reads_each_row_as_one_time_step(cfg):
+    """The dense bottleneck mixes all rows, so the output can't show whether rows and columns
+    were swapped correctly. The first layer can: its step i must read rows 5i..5i+4 only."""
     cnn = build_model(cfg, "cnn", 18)
-    assert window_rows_read_by(cnn, 100, 18) == list(range(57, 119))
+    x = torch.randn(2, W, 18)
+    given = first_layer_input(cnn, x)
+    for t in (0, 125, 249):
+        assert torch.equal(given[:, :, t], x[:, t, :])
+    assert rows_read_by_first_layer_step(cnn, 7, 18) == [35, 36, 37, 38, 39]
+    assert rows_read_by_first_layer_step(cnn, 49, 18) == [245, 246, 247, 248, 249]
 
 
 def test_a_reshape_instead_of_the_transpose_mixes_rows(cfg):
-    """A reshape gives the same shapes, so only the rows it reads give it away. The two
-    tests above fail for this version of the model."""
+    """A reshape raises no error and gives the same output shape, but fails the check above."""
     p = cfg["deep"]["cnn"]
     set_seed(0)
-    wrong = ReshapeCNN(18, list(p["encoder_channels"]), list(p["decoder_channels"]))
-    assert wrong(torch.randn(2, W, 18)).shape == (2, W)  # no error
-    assert window_rows_read_by(wrong, W - 1, 18) != list(range(207, 244))
-    assert window_rows_read_by(wrong, 100, 18) != list(range(57, 119))
-
-
-def test_cnn_treats_every_window_row_alike(cfg):
-    """Shifting a window by 25 rows (one bottleneck step) shifts the reconstruction by 25 rows,
-    away from the edges. With a reshape, columns would be read as time and this breaks."""
-    cnn = build_model(cfg, "cnn", 5)
-    set_seed(1)
-    x = torch.randn(1, W + 25, 5)
-    a = cnn(x[:, :W])
-    b = cnn(x[:, 25:])
-    torch.testing.assert_close(a[:, 75:200], b[:, 50:175])
-    p = cfg["deep"]["cnn"]
-    wrong = ReshapeCNN(5, list(p["encoder_channels"]), list(p["decoder_channels"]))
-    wrong.load_state_dict(cnn.state_dict())
-    assert not torch.allclose(wrong(x[:, :W])[:, 75:200], wrong(x[:, 25:])[:, 50:175])
+    wrong = ReshapeCNN(18, W, p["encoder_channels"], p["bottleneck"], p["decoder_channels"])
+    x = torch.randn(2, W, 18)
+    assert wrong(x).shape == (2, W)
+    assert not torch.equal(first_layer_input(wrong, x)[:, :, 125], x[:, 125, :])
+    assert rows_read_by_first_layer_step(wrong, 7, 18) != [35, 36, 37, 38, 39]
 
 
 # ---------------------------------------------------------------- dropout
