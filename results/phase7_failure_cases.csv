@@ -24,15 +24,33 @@ false alarm,E-13,alarm_rows,369,length of the alarm
 false alarm,E-13,rows_over_threshold,59,alarm rows whose smoothed score reaches the threshold
 false alarm,E-13,first_row_over_threshold,1415,first of them
 false alarm,E-13,last_row_over_threshold,1583,last of them
-false alarm,E-13,error_buffer,100,rows telemanom adds on each side
+false alarm,E-13,rows_below_threshold_between,110,rows between the first and the last of them that do not reach the threshold
+false alarm,E-13,error_buffer,100,rows telemanom adds on each side of every row over the threshold
 false alarm,E-13,smoothed_peak,0.1495693004986,highest smoothed score in the alarm
 false alarm,E-13,smoothed_peak_row,1449,its row
 false alarm,E-13,dynamic_threshold,0.1252496714002858,dynamic threshold at that row
-false alarm,E-13,raw_scores_over_static,5,rows of the alarm over the static threshold
 false alarm,E-13,score_median,0.04033690690994263,median LSTM score of the test file
+false alarm,E-13,jump_rows,360,scored rows where |sensor[t] - sensor[t-1]| > 0.2
+false alarm,E-13,flat_rows,7350,scored rows where |sensor[t] - sensor[t-1]| <= 0.05
+false alarm,E-13,score_mean_jump_rows,0.36600219728166444,mean LSTM score on the jump rows
+false alarm,E-13,score_mean_flat_rows,0.051238772091867564,mean LSTM score on the flat rows
 false alarm,E-13,smoothed_peak_event_5309_5410,0.09193731051944745,highest smoothed score in this labelled event
 false alarm,E-13,smoothed_peak_event_5600_5640,0.11286588155568564,highest smoothed score in this labelled event
 false alarm,E-13,smoothed_peak_event_6449_6569,0.17860481692258917,highest smoothed score in this labelled event
+false alarm,E-13,big_errors,94,scores over the static threshold in the test file
+false alarm,E-13,big_errors_on_jump,61,"of these, on a jump row"
+false alarm,E-13,big_errors_just_before,29,"of these, 1 to 3 rows before a jump row and not on one"
+false alarm,E-13,big_errors_elsewhere,4,"of these, anywhere else"
+false alarm,E-13,big_errors_in_alarm,5,scores over the static threshold in the alarm
+false alarm,E-13,big_errors_in_alarm_on_jump,0,"of these, on a jump row"
+false alarm,E-13,big_errors_in_alarm_just_before,5,"of these, 1 to 3 rows before a jump row and not on one"
+false alarm,E-13,big_errors_in_alarm_elsewhere,0,"of these, anywhere else"
+false alarm,E-13,without_near_jumps_rows,89,"alarm rows on a jump or up to 3 rows before one, set to the median score"
+false alarm,E-13,without_near_jumps_smoothed_peak,0.09266823427711074,highest smoothed score in the alarm's rows after that
+false alarm,E-13,without_near_jumps_alarms,0,alarms that still touch these rows after that
+false alarm,E-13,without_big_errors_rows,5,"alarm rows over the static threshold, set to the median score"
+false alarm,E-13,without_big_errors_smoothed_peak,0.12712904789166496,highest smoothed score in the alarm's rows after that
+false alarm,E-13,without_big_errors_alarms,1,alarms that still touch these rows after that
 flood,D-5,train_rows,2561,rows in the training file
 flood,D-5,static_threshold,0.010174224376678467,99th percentile of the validation scores
 flood,D-5,train_sensor_min,0.9990000128746033,lowest training sensor value

@@ -70,7 +70,7 @@ Both errors of every channel are in `phase7_lstm_vs_last_value.csv`.
 
 ## The starter channels, trained twice
 
-The tables above use the full run. The laptop results are those of `phase6_starters_table.md`: same settings and code, other hardware.
+The tables above use the full run. The laptop results are those of `phase6_starters_table.md`: same settings and code, but other hardware and another PyTorch version (2.11.0 on Kaggle, 2.15.0 on the laptop). The two causes can't be told apart here.
 
 | Method | Threshold | Laptop TP/FP/FN | Laptop rows under alarm | Laptop row F1 | Full run TP/FP/FN | Full run rows under alarm | Full run row F1 |
 |---|---|---|---|---|---|---|---|
@@ -80,7 +80,7 @@ The tables above use the full run. The laptop results are those of `phase6_start
 | 1D-CNN autoencoder | static | 9/290/1 | 17.052% | 0.126 | 9/298/1 | 12.595% | 0.136 |
 | 1D-CNN autoencoder | dynamic | 3/2/7 | 3.960% | 0.171 | 3/2/7 | 3.974% | 0.171 |
 
-The scores themselves, row by row. The LSTM can't match exactly, because its dropout masks come from the GPU's own random generator. The CNN has no dropout, so there only rounding differs.
+The scores themselves, row by row. The LSTM can't match exactly, because its dropout masks come from the GPU's own random generator. The CNN has no dropout. Its differences start as rounding, from the other hardware and the other PyTorch version, and grow during training.
 
 0 of 10 models give exactly the laptop's scores.
 

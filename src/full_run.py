@@ -659,10 +659,12 @@ def write_report(cfg: dict, rep: dict) -> Path:
             "## LSTM against the last-value forecast (validation rows)",
             last_value_markdown(rep["comparison"]),
             "## The starter channels, trained twice\n\nThe tables above use the full run. The laptop results are "
-            "those of `phase6_starters_table.md`: same settings and code, other hardware.",
+            "those of `phase6_starters_table.md`: same settings and code, but other hardware and another PyTorch "
+            "version (2.11.0 on Kaggle, 2.15.0 on the laptop). The two causes can't be told apart here.",
             starters_markdown(rep["starters_twice"]),
             "The scores themselves, row by row. The LSTM can't match exactly, because its dropout masks come from "
-            "the GPU's own random generator. The CNN has no dropout, so there only rounding differs.",
+            "the GPU's own random generator. The CNN has no dropout. Its differences start as rounding, from the "
+            "other hardware and the other PyTorch version, and grow during training.",
             match_markdown(rep["starters_match"], []),
             f"## Training\n\n{len(rep['training'])} models, all trained on one kind of GPU ({rep['gpu']}), {hours:.2f} "
             f"hours of training in total. {early} stopped early, the others ran all {cfg['deep']['max_epochs']} "

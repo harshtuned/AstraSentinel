@@ -6,7 +6,7 @@
 
 ## How to run it
 
-Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (460 tests).
+Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` (465 tests).
 
 | Step | Where | Command |
 |---|---|---|
@@ -16,8 +16,9 @@ Run from the repo root with `.\.venv\Scripts\python.exe`. Tests: `-m pytest -q` 
 | 4. Unpack `full_run.zip` | laptop | `Expand-Archive full_run.zip -DestinationPath results -Force` |
 | 5. Tables | laptop | `python -m src.full_run report` |
 | 6. Failure cases | laptop | `python -m scripts.failure_cases` |
+| 7. Score the Kaggle starters again on the CPU | laptop | `python -m scripts.rescore_starters` |
 
-Scores and checkpoints are too large for the repo, so steps 5 and 6 need steps 2 to 4 first.
+Scores and checkpoints are too large for the repo, so steps 5 to 7 need steps 2 to 4 first.
 
 ## What each part does, and why
 
@@ -34,6 +35,7 @@ Scores and checkpoints are too large for the repo, so steps 5 and 6 need steps 2
 | `score_baselines` | Isolation Forest, PCA and last-value scores for every channel. | They need no GPU. On the laptop they use the package versions in `requirements.txt`. |
 | `build_report` | Finds each detector's alarms once, then counts them for both channel groups. It stops if the plan does not match, or a deep model is missing or outdated. | Both tables show the same alarms, and the second one only leaves channels out. |
 | `scripts/failure_cases.py` | Picks three failures by a fixed rule and writes every number used for them below, plus the figure. | Nobody chooses the cases that are easy to explain. It trains nothing and reads saved scores. |
+| `scripts/rescore_starters.py` | Scores the 10 Kaggle starter models again on the laptop's CPU and compares scores and alarms. | The results must not depend on where a finished model is scored. |
 | `check_starters` | Compares the starter rows of Isolation Forest, PCA, last value and NASA with the Phase 6 file. | These detectors use no GPU, so their rows must be identical. All 40 are. |
 
 **Decided before the run:** all 81 channels are trained on Kaggle, the five starters included, and the tables use only those models. Mixing laptop and Kaggle models would mix machines in one table. The report shows the starters from both next to each other.
@@ -65,9 +67,11 @@ From `results/phase7_summary.csv`. The first columns are for all 81 channels (10
 NASA's file gives 87 true positives because it lists P-2 twice. Here P-2 is one event.
 
 - **The LSTM with the dynamic threshold is the best of the four models:** event F1 0.742 with 4.7% of rows under alarm. It stays below NASA's published result (0.847 with 5.4%).
-- **The LSTM beats last value as a detector.** With the sensor check the gap is large: 0.742 against 0.584. Without it, it is small: 0.750 (5.8% of rows) against 0.701 (4.5%), which is 6 more events and 3 fewer false alarms.
-- **As a forecaster, it often does not beat last value.** Its validation error is lower on 37 of 81 channels. On 24 it is not. On the other 20 the validation sensor never changes, so last value makes no error at all.
-- **The CNN beats last value only with the sensor check:** 0.627 (5.7% of rows) against 0.584 (2.5%). Without the check it is worse: 0.617 (6.9%) against 0.701 (4.5%).
+- **With the dynamic threshold, the LSTM beats last value** on event F1 and on row F1. With the sensor check, event F1 is 0.742 with 4.7% of rows under alarm, against 0.584 with 2.5%. Row F1 is 0.325 against 0.161. Without the check the gap is smaller: event F1 0.750 with 5.8% against 0.701 with 4.5%, which is 6 more events and 3 fewer false alarms. Row F1 is 0.339 against 0.248.
+- **With the static threshold, the LSTM's event F1 is lower than last value's:** 0.068 with 19.6% of rows under alarm, against 0.082 with 6.7%. Its row F1 is higher: 0.437 against 0.223.
+- **As a forecaster, the LSTM is often no better than last value.** Its validation error is lower on 37 of 81 channels. On 24 it is not. On the other 20 the validation sensor never changes, so last value makes no error at all.
+- **With the dynamic threshold and the sensor check, the CNN beats last value too:** event F1 0.627 with 5.7% of rows under alarm, against 0.584 with 2.5%. Row F1 is 0.304 against 0.161.
+- **Without the sensor check the CNN's result is mixed.** It is worse on event F1 (0.617 with 6.9%, against 0.701 with 4.5%) and better on row F1 (0.295 against 0.248). The static threshold shows the same split: event F1 0.067 with 23.4% against 0.082 with 6.7%, and row F1 0.400 against 0.223.
 - **Isolation Forest is hardly better than random.** Its static row F1 is 0.068, and random scores reach 0.054 ± 0.018. It cannot see the sensor in the 16 channels whose training sensor never changes.
 - **The static threshold gives far too many alarms.** The LSTM finds 98 of 104 events with it, but with 2677 false alarms and 19.6% of rows under alarm. It floods 11 channels, which means alarms on more than half of the normal rows. The CNN floods 10.
 - **Without the 11 channels** the order by event F1 is the same for both thresholds.
@@ -79,8 +83,12 @@ All three are failures of the LSTM, the best of the four models. The rule: the l
 ![Three failures of the LSTM](../results/figures/phase7_failure_cases.png)
 
 1. **Missed event: A-9, rows 4569 to 8433 (3865 rows).** In training the sensor is always close to -1 or 1 (|sensor| is at least 0.98). In the test file it drifts slowly between these levels, which the model has never seen, so its error is high from the start. During the event the sensor sinks towards -1, a level it knows, and the mean error **falls** from 0.171 to 0.114. To the model, the event looks more normal than the rows before it. The event is also longer than the 2100 rows the dynamic threshold compares with. NASA's published result misses it too.
-2. **False alarm: E-13, rows 1315 to 1683 (369 rows).** This sensor jumps up and down in pulses, and the LSTM often gets the moment of a jump wrong. A few such errors close together lift the smoothed error to 0.150, over the threshold of 0.125. Only 59 rows reach the threshold. The 100 rows that telemanom's method adds on each side make the alarm this long. Two of the three real events here have lower peaks (0.092 and 0.113) and are missed. No fixed limit on this score could find them without raising this false alarm too.
-3. **Flood: D-5, all 7327 normal rows under the static threshold.** The training sensor stays between 0.999 and 1. The test sensor sits near -1. The model has learned one level, so it is wrong by about 1.65 on normal rows, while the limit from the validation rows is 0.010. Its lowest score is at row 4817, inside the event, where the sensor jumps to the level known from training. One alarm over the whole file gives this channel an event F1 of 1.00 and a row F1 of 0.014. This is why both are always shown.
+2. **False alarm: E-13, rows 1315 to 1683 (369 rows).** This sensor jumps up and down in pulses, and the LSTM gets the moment of a jump wrong.
+   - *Where the errors are.* The mean error is 0.366 on jump rows (the sensor changed by more than 0.2) and 0.051 on flat rows (by at most 0.05). In the whole test file 94 errors are over the static limit: 61 fall on a jump, 29 fall one to three rows before one, and 4 elsewhere. This alarm has five of them, all just before a jump.
+   - *Why they raise an alarm.* All errors around the jumps together lift the smoothed error to 0.150, over the threshold of 0.125. With the scores on the jumps and up to three rows before them set to the median, the peak is 0.093 and the alarm is gone. With only the five biggest set to the median, the alarm stays (0.127).
+   - *Why it is so long.* Between rows 1415 and 1583, 59 rows reach the threshold and 110 do not. Telemanom's method adds 100 rows on each side of every row that does, which bridges the 110 rows and extends both ends: 59 + 110 + 200 = 369.
+   - *What it means.* Two of the three real events here have lower peaks (0.092 and 0.113) and are missed. No fixed limit on this score could find them without raising this false alarm too.
+3. **Flood: D-5, all 7327 normal rows under the static threshold.** The training sensor stays between 0.999 and 1. The test sensor sits near -1. The model has learned one level, so it is wrong by about 1.65 on normal rows, while the limit from the validation rows is 0.010. Its lowest score is at row 4817, inside the event, where the sensor jumps to the level known from training. One alarm over the whole file gives this channel an event F1 of 1.00 with 100% of rows under alarm, and a row F1 of 0.014. This is why event F1 is never shown alone.
 
 Cases 1 and 3 have the same cause: the test sensor runs at levels that training never showed. Case 2 comes from a sensor that is hard to predict even when nothing is wrong.
 
@@ -100,7 +108,8 @@ None of the 10 starter models gives exactly the laptop's scores. The table shows
 ## Checked, and not checked
 
 - The Kaggle run took one session on commit `f4de7e6`, with 0.25 hours of training. The smoke test and the plan check passed there. The laptop then verified all 162 models again: settings, code, data and saved scores.
-- Best epoch, number of epochs and validation error of all 162 models are the same in the run's log and in the checkpoints. Eight models were scored again on the laptop from their saved weights, and no test score differs by more than 2.1e-06.
+- Best epoch, number of epochs and validation error of all 162 models are the same in the run's log and in the checkpoints.
+- All 10 starter models were scored again on the laptop's CPU from the Kaggle weights. The largest difference in a test score is 4.8e-06, and 0 of 645 alarms changed (624 static, 10 dynamic, 11 dynamic without the sensor check). File: `results/phase7_starters_rescored.csv`.
 - The summary was recomputed from the per-channel file, and all 26 rows agree. The 40 starter rows of the detectors without a GPU are identical to Phase 6.
 - Each check around the run was broken on purpose, 32 ways in total, and a test failed every time.
 - Seven of the ten starter models were trained again on the laptop with the deterministic options on. All scores are identical to the earlier ones, so the options themselves change nothing on a CPU.

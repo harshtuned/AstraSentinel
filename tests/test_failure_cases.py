@@ -2,9 +2,17 @@
 
 import csv
 
+import numpy as np
 import pytest
 
-from scripts.failure_cases import FIELDS, METHOD, check_against_report, normal_rows_under_alarm, pick_cases
+from scripts.failure_cases import (
+    FIELDS,
+    METHOD,
+    check_against_report,
+    errors_around_jumps,
+    normal_rows_under_alarm,
+    pick_cases,
+)
 from src.dataset import ChannelLabels, Event
 from src.utils import load_config
 
@@ -42,6 +50,34 @@ def test_only_rows_outside_every_event_count_as_normal():
     assert normal_rows_under_alarm(LABELS["B"], [(340, 359), (500, 519)]) == 10 + 10
 
 
+def test_errors_are_placed_before_on_or_after_a_jump():
+    # Score i belongs to sensor[i + 1]. The sensor jumps up at score 10 and down at score 20.
+    sensor = np.zeros(31)
+    sensor[11:21] = 1.0
+    sensor[25:] = 0.1  # a change of 0.1 at score 24: neither a jump nor flat
+    scores = np.full(30, 0.01)
+    scores[[6, 7, 9, 10, 11, 20]] = 0.9
+    at = {name: list(np.flatnonzero(mask)) for name, mask in errors_around_jumps(sensor, scores, 0.5).items()}
+    assert at["jump"] == [10, 20]
+    assert at["near_jump"] == [7, 8, 9, 10, 17, 18, 19, 20]
+    assert at["flat"] == [i for i in range(30) if i not in (10, 20, 24)]
+    assert at["big_on_jump"] == [10, 20]
+    assert at["big_just_before"] == [7, 9]  # 1 to 3 rows before
+    assert at["big_elsewhere"] == [6, 11]  # 4 rows before, and 1 row after
+    assert at["big"] == [6, 7, 9, 10, 11, 20]
+
+
+def test_a_row_between_two_jumps_is_counted_once():
+    sensor = np.array([0.0, 1.0, 0.0, 0.0])  # jumps at scores 0 and 1
+    at = errors_around_jumps(sensor, np.ones(3), 0.5)
+    assert [int(at[k].sum()) for k in ("big_on_jump", "big_just_before", "big_elsewhere")] == [2, 0, 1]
+
+
+def test_a_sensor_without_the_row_before_the_first_score_is_an_error():
+    with pytest.raises(ValueError, match="need 6 sensor values"):
+        errors_around_jumps(np.zeros(5), np.zeros(5), 0.5)
+
+
 def test_alarms_that_differ_from_the_report_are_an_error(tmp_path):
     path = tmp_path / "per_channel.csv"
     path.write_text(f"method,threshold,chan,n_ranges,row_fp\n{METHOD},static,C,1,10\n", encoding="utf-8")
@@ -69,5 +105,13 @@ def test_the_saved_cases_agree_with_the_report():
     worst = max((r for (threshold, _), r in report.items() if threshold == "static"), key=lambda r: int(r["row_fp"]))
     assert worst["chan"] == chan["flood"]
     assert int(worst["row_fp"]) == value["flood", "normal_rows_under_alarm"]
+    f = {measure: v for (case, measure), v in value.items() if case == "false alarm"}
+    # The alarm is its rows over the threshold, the rows between them, and the buffer on both sides.
+    assert f["alarm_rows"] == f["rows_over_threshold"] + f["rows_below_threshold_between"] + 2 * f["error_buffer"]
+    # Without the errors near the jumps there is no alarm, so they are what causes it.
+    assert f["without_near_jumps_alarms"] == 0
+    assert f["without_near_jumps_smoothed_peak"] < f["dynamic_threshold"] <= f["smoothed_peak"]
+    for name in ("big_errors", "big_errors_in_alarm"):
+        assert f[name] == f[f"{name}_on_jump"] + f[f"{name}_just_before"] + f[f"{name}_elsewhere"]
     for case in chan:
         assert value[case, "static_threshold"] == float(report["static", chan[case]]["threshold_value"])

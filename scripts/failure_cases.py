@@ -35,6 +35,10 @@ from src.utils import load_config
 
 METHOD = "lstm"
 FIELDS = ["case", "chan", "measure", "value", "meaning"]
+# To describe the false alarm. They change no alarm and no score.
+JUMP = 0.2  # a jump row: the sensor changed by more than this since the row before
+FLAT = 0.05  # a flat row: it changed by at most this
+JUST_BEFORE = 3  # "just before a jump": the next jump is at most this many rows ahead
 
 
 def _touch(a: Range, b: Range) -> bool:
@@ -86,11 +90,41 @@ def check_against_report(path: Path, chan: str, threshold: str, labels: ChannelL
     return row[0]
 
 
+def errors_around_jumps(sensor: np.ndarray, scores: np.ndarray, limit: float) -> dict[str, np.ndarray]:
+    """Where the errors sit relative to the sensor's jumps, as one True/False value per score.
+
+    sensor has one value more than scores: it starts one row earlier, because a change needs the row
+    before. A score over `limit` is a big error. Each big error is in exactly one of big_on_jump,
+    big_just_before (the next jump is 1 to JUST_BEFORE rows ahead) and big_elsewhere. near_jump are
+    all rows on a jump or just before one, whatever their error."""
+    if len(sensor) != len(scores) + 1:
+        raise ValueError(f"need {len(scores) + 1} sensor values for {len(scores)} scores, got {len(sensor)}")
+    change = np.abs(np.diff(sensor))
+    jump, big = change > JUMP, scores > limit
+    ahead = np.zeros(len(scores), dtype=bool)
+    for k in range(1, JUST_BEFORE + 1):
+        ahead[:-k] |= jump[k:]
+    return {"jump": jump, "near_jump": jump | ahead, "flat": change <= FLAT, "big": big, "big_on_jump": big & jump,
+            "big_just_before": big & ahead & ~jump, "big_elsewhere": big & ~ahead & ~jump}
+
+
+def alarm_without(cfg: dict, inp: Inputs, chan: str, test: np.ndarray, left_out: np.ndarray,
+                  where: Range) -> tuple[float, int]:
+    """What the alarm becomes if the left-out scores had been ordinary ones (the file's median).
+
+    Returns the highest smoothed score in the range, and how many alarms still touch the range."""
+    w = inp.window
+    result = dynamic_ranges(np.where(left_out, np.median(test), test), dynamic_settings(cfg), first_row=w,
+                            n_rows=inp.labels[chan].num_values, sensor=inp.sensor(chan))
+    return float(result.smoothed[where[0] - w : where[1] - w + 1].max()), sum(_touch(r, where) for r in result.ranges)
+
+
 def measure(cfg: dict, inp: Inputs, scores: dict, case: str, chan: str, where: Range | None,
             result: DynamicResult, report_row: dict) -> list[tuple[str, float | int, str]]:
     """(name, value, meaning) of every number used to explain one case."""
     w = inp.window
-    train = load_channel_data(cfg, chan).train[:, 0].astype(np.float64)
+    data = load_channel_data(cfg, chan)
+    train = data.train[:, 0].astype(np.float64)
     sensor, (val, test) = inp.sensor(chan), scores[chan]
     rows = np.arange(w, w + len(test))
     in_event = np.zeros(len(test), dtype=bool)
@@ -124,6 +158,7 @@ def measure(cfg: dict, inp: Inputs, scores: dict, case: str, chan: str, where: R
         here = (rows >= where[0]) & (rows <= where[1])
         over = rows[here & (result.smoothed >= result.upper)]
         peak = int(rows[here][result.smoothed[here].argmax()])
+        at = errors_around_jumps(data.test[w - 1 :, 0].astype(np.float64), test, limit)
         out += [
             ("alarm_start", where[0], "first row of the alarm"),
             ("alarm_end", where[1], "last row of the alarm"),
@@ -131,17 +166,42 @@ def measure(cfg: dict, inp: Inputs, scores: dict, case: str, chan: str, where: R
             ("rows_over_threshold", len(over), "alarm rows whose smoothed score reaches the threshold"),
             ("first_row_over_threshold", int(over[0]), "first of them"),
             ("last_row_over_threshold", int(over[-1]), "last of them"),
-            ("error_buffer", dynamic_settings(cfg).error_buffer, "rows telemanom adds on each side"),
+            ("rows_below_threshold_between", int(over[-1] - over[0]) + 1 - len(over),
+             "rows between the first and the last of them that do not reach the threshold"),
+            ("error_buffer", dynamic_settings(cfg).error_buffer,
+             "rows telemanom adds on each side of every row over the threshold"),
             ("smoothed_peak", result.smoothed[peak - w], "highest smoothed score in the alarm"),
             ("smoothed_peak_row", peak, "its row"),
             ("dynamic_threshold", result.upper[peak - w], "dynamic threshold at that row"),
-            ("raw_scores_over_static", int((test[here] > limit).sum()), "rows of the alarm over the static threshold"),
             ("score_median", np.median(test), "median LSTM score of the test file"),
+            ("jump_rows", int(at["jump"].sum()), f"scored rows where |sensor[t] - sensor[t-1]| > {JUMP}"),
+            ("flat_rows", int(at["flat"].sum()), f"scored rows where |sensor[t] - sensor[t-1]| <= {FLAT}"),
+            ("score_mean_jump_rows", test[at["jump"]].mean(), "mean LSTM score on the jump rows"),
+            ("score_mean_flat_rows", test[at["flat"]].mean(), "mean LSTM score on the flat rows"),
         ]
         for ev in inp.labels[chan].events:
             part = result.smoothed[ev.start - w : ev.end - w + 1]
             out.append((f"smoothed_peak_event_{ev.start}_{ev.end}", part.max(),
                         "highest smoothed score in this labelled event"))
+        for where_text, name, inside in (("test file", "big_errors", np.ones(len(test), dtype=bool)),
+                                         ("alarm", "big_errors_in_alarm", here)):
+            out += [
+                (name, int((at["big"] & inside).sum()), f"scores over the static threshold in the {where_text}"),
+                (f"{name}_on_jump", int((at["big_on_jump"] & inside).sum()), "of these, on a jump row"),
+                (f"{name}_just_before", int((at["big_just_before"] & inside).sum()),
+                 f"of these, 1 to {JUST_BEFORE} rows before a jump row and not on one"),
+                (f"{name}_elsewhere", int((at["big_elsewhere"] & inside).sum()), "of these, anywhere else"),
+            ]
+        for name, left_out, text in (
+            ("near_jumps", at["near_jump"] & here, f"alarm rows on a jump or up to {JUST_BEFORE} rows before one"),
+            ("big_errors", at["big"] & here, "alarm rows over the static threshold"),
+        ):
+            top, still = alarm_without(cfg, inp, chan, test, left_out, where)
+            out += [
+                (f"without_{name}_rows", int(left_out.sum()), f"{text}, set to the median score"),
+                (f"without_{name}_smoothed_peak", top, "highest smoothed score in the alarm's rows after that"),
+                (f"without_{name}_alarms", still, "alarms that still touch these rows after that"),
+            ]
     else:
         tp, fp, fn = (int(report_row[k]) for k in ("tp", "fp", "fn"))
         row_tp, row_fp, row_fn = (int(report_row[k]) for k in ("row_tp", "row_fp", "row_fn"))
