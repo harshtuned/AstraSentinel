@@ -39,7 +39,14 @@ from src.baselines import (
 from src.dataset import ChannelLabels, parse_labels
 from src.evaluate import Counts, count_channel, shift_test, sum_counts
 from src.model import MODELS
-from src.reference import NASA_WINDOW, load_nasa_run, load_reference_rows, parse_run_log, reference_predictions
+from src.reference import (
+    NASA_STEPS,
+    NASA_WINDOW,
+    load_nasa_run,
+    load_reference_rows,
+    parse_run_log,
+    reference_predictions,
+)
 from src.thresholding import DynamicSettings, Range, dynamic_ranges, dynamic_settings, window_layout
 from src.train import (
     BLUE,
@@ -60,6 +67,8 @@ from src.utils import load_config, set_seed
 SAVED_METHODS = ("isolation_forest", "pca", "lstm", "cnn", "last_value")
 TABLE_METHODS = ("isolation_forest", "pca", "lstm", "cnn", "random", "last_value")
 THRESHOLDS = ("static", "dynamic")
+NO_CHECK = "dynamic, no sensor check"
+SHOWN_WITHOUT_CHECK = ("lstm", "last_value")  # these get one more row in the results table
 CHANCE_FIELDS = ("chance_row_f1", "chance_percentile")
 CHANCE_COLUMNS = (("Row F1 by chance", "chance_row_f1", 3), ("Chance percentile", "chance_percentile", 1))
 PHASE6_SUMMARY_FIELDS = [*SUMMARY_FIELDS[:-1], *CHANCE_FIELDS, "flooded_channels"]
@@ -122,7 +131,7 @@ def random_detector_scores(inp: Inputs, seed: int) -> Scores:
 
 def detect(cfg: dict, threshold: str, val: np.ndarray, test: np.ndarray, first_row: int,
            sensor: np.ndarray | None) -> tuple[list[Range], dict]:
-    """(predicted ranges, notes for the per-channel file).
+    """(predicted ranges, notes for the per-channel file). The scores run to the end of the file.
 
     The notes hold the threshold value for the static method. The dynamic one has a threshold
     per window, so its notes say what pruning did instead."""
@@ -130,7 +139,8 @@ def detect(cfg: dict, threshold: str, val: np.ndarray, test: np.ndarray, first_r
         value, ranges = static_detect(cfg, val, test, first_row)
         return ranges, {"threshold_value": value}
     if threshold == "dynamic":
-        d = dynamic_ranges(test, dynamic_settings(cfg), first_row=first_row, sensor=sensor)
+        d = dynamic_ranges(test, dynamic_settings(cfg), first_row=first_row, n_rows=first_row + len(test),
+                           sensor=sensor)
         return d.ranges, dict(zip(PRUNING_FIELDS, (d.crossed, d.kept, d.largest_step)))
     raise ValueError(f"threshold must be one of {THRESHOLDS}, got {threshold!r}")
 
@@ -180,10 +190,12 @@ def check_static_is_unchanged(summary: list[dict], phase5: list[dict]) -> None:
             raise ValueError(f"{row['method']} {row['stat']}: static results differ from Phase 5 in {bad}")
 
 
-def build_report(cfg: dict) -> dict:
-    inp = load_inputs(cfg)
-    scores = {m: saved_scores(cfg, inp, m) for m in SAVED_METHODS}
-    summary, per_channel = [], []
+def build_rows(cfg: dict, inp: Inputs, scores: dict[str, Scores]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Both thresholds on every detector: (table rows, rows per channel, rows without the sensor check).
+
+    The detectors of the config's sensor_check list are run a second time without it. All of
+    those rows are returned, and the SHOWN_WITHOUT_CHECK ones are in the table too."""
+    summary, per_channel, unchecked = [], [], []
     for method in TABLE_METHODS:
         for threshold in THRESHOLDS:
             if method != "random":
@@ -198,21 +210,25 @@ def build_report(cfg: dict) -> dict:
                 per_channel.extend(chans)
                 flooded.update(r["chan"] for r in chans if r["flooded"])
             summary.extend(mean_and_std(method, threshold, per_seed, flooded, CHANCE_FIELDS))
+        if method in cfg["threshold"]["dynamic"]["sensor_check"]:
+            row, chans = run_detector(cfg, inp, method, "dynamic", scores[method], sensor_check=False, name=NO_CHECK)
+            unchecked.append(row)
+            per_channel.extend(chans)
+            if method in SHOWN_WITHOUT_CHECK:
+                summary.append(row)
+    return summary, per_channel, unchecked
+
+
+def build_report(cfg: dict) -> dict:
+    inp = load_inputs(cfg)
+    scores = {m: saved_scores(cfg, inp, m) for m in SAVED_METHODS}
+    summary, per_channel, unchecked = build_rows(cfg, inp, scores)
     nasa = reference_predictions(cfg["paths"]["nasa_results"], inp.labels)
     row, chans = score_detector(cfg, inp, "nasa_reference", "telemanom dynamic (published)", nasa)
     summary.append(row)
     per_channel.extend(chans)
     check_static_is_unchanged(summary, read_rows(Path(cfg["outputs"]["results_dir"]) / "phase5_starters_summary.csv"))
-
-    # The sensor check is on for the LSTM and CNN only. What would the other choice give?
-    other = []
-    for method in ("lstm", "cnn", "last_value"):
-        on = method in cfg["threshold"]["dynamic"]["sensor_check"]
-        name = f"dynamic, sensor check {'off' if on else 'on'}"
-        row, chans = run_detector(cfg, inp, method, "dynamic", scores[method], sensor_check=not on, name=name)
-        other.append(row)
-        per_channel.extend(chans)
-    return {"inputs": inp, "scores": scores, "summary": summary, "per_channel": per_channel, "other": other}
+    return {"inputs": inp, "scores": scores, "summary": summary, "per_channel": per_channel, "unchecked": unchecked}
 
 
 def per_channel_table(per_channel: list[dict], channels: list[str]) -> str:
@@ -262,7 +278,7 @@ def plot_thresholds(cfg: dict, inp: Inputs, scores: dict[str, Scores], chan: str
         val, test = scores[method][chan]
         value, static = static_detect(cfg, val, test, inp.window)
         sensor = inp.sensor(chan) if method in cfg["threshold"]["dynamic"]["sensor_check"] else None
-        dyn = dynamic_ranges(test, s, first_row=inp.window, sensor=sensor)
+        dyn = dynamic_ranges(test, s, first_row=inp.window, n_rows=n_rows, sensor=sensor)
         dash = {"color": INK_2, "linewidth": 1.5, "linestyle": (0, (6, 4))}
         panels = (
             (axes[i][0], test, static, f"raw score, static threshold {value:.3g}"),
@@ -319,10 +335,11 @@ def cmd_report(cfg: dict) -> None:
     results_dir = Path(cfg["outputs"]["results_dir"])
     write_csv(results_dir / "phase6_starters_summary.csv", PHASE6_SUMMARY_FIELDS, rep["summary"])
     write_csv(results_dir / "phase6_starters_per_channel.csv", PHASE6_PER_CHANNEL_FIELDS, rep["per_channel"])
-    write_csv(results_dir / "phase6_sensor_check.csv", PHASE6_SUMMARY_FIELDS, rep["other"])
+    write_csv(results_dir / "phase6_sensor_check.csv", PHASE6_SUMMARY_FIELDS, rep["unchecked"])
     table = markdown_table(rep["summary"], CHANCE_COLUMNS)
     by_channel = per_channel_table(rep["per_channel"], inp.channels)
-    other = markdown_table(rep["other"], CHANCE_COLUMNS)
+    hidden = [r for r in rep["unchecked"] if r["method"] not in SHOWN_WITHOUT_CHECK]
+    other = markdown_table(hidden, CHANCE_COLUMNS)
     pruning = pruning_table(rep["per_channel"])
     prune = cfg["threshold"]["dynamic"]["telemanom"]["prune"]
     n_shifts = cfg["chance_test"]["n_shifts"]
@@ -337,6 +354,10 @@ def cmd_report(cfg: dict) -> None:
         "\"Row F1 by chance\" is the mean row F1 of the moved alarms. \"Chance percentile\" is the percentage "
         "of moves that score below the real row F1: about 50 means no better than luck.\n\n"
         f"{table}\n\n"
+        "\"Dynamic\" uses telemanom's sensor check for every score in sensor units: "
+        f"{', '.join(METHOD_NAMES[m] for m in cfg['threshold']['dynamic']['sensor_check'])}. It ignores errors that "
+        "are small compared with the sensor's own spread. Last value did not have it in the first version of this "
+        "table. It was added after those results were seen, so the LSTM and last value are also shown without it.\n\n"
         "Per channel, event TP/FP/FN and rows under alarm:\n\n"
         f"{by_channel}\n\n"
         "## What pruning removes\n\n"
@@ -344,9 +365,9 @@ def cmd_report(cfg: dict) -> None:
         "the peak itself. The last column is the largest gap between a window's highest alarm and its highest "
         "non-alarm score.\n\n"
         f"{pruning}\n\n"
-        "## The sensor check the other way round\n\n"
-        "Telemanom ignores errors that are small compared with the sensor's own spread. The table above uses "
-        "that check for the LSTM and the CNN only. These rows switch it:\n\n"
+        "## The remaining detector without the sensor check\n\n"
+        "`phase6_sensor_check.csv` holds all three detectors without it. Two of them are in the table above. "
+        "The third one:\n\n"
         f"{other}\n\n"
         "Figures: " + ", ".join(f"`figures/phase6_{c}.png`" for c in FIGURE_CHANNELS) + ".\n",
         encoding="utf-8",
@@ -378,6 +399,8 @@ def check_nasa_run(cfg: dict) -> tuple[list[dict], list[dict]]:
     s = dynamic_settings(cfg)
     if s.history != NASA_WINDOW:
         raise ValueError(f"NASA's run used a window of {NASA_WINDOW} rows, the config says {s.history}")
+    if s.forecast_steps != NASA_STEPS:
+        raise ValueError(f"NASA's run forecast {NASA_STEPS} steps, the config says {s.forecast_steps}")
     labels = parse_labels(cfg["paths"]["labels_csv"], merge_p2=cfg["data"]["merge_p2"])
     published = load_reference_rows(cfg["paths"]["nasa_results"])
     log, log_totals = parse_run_log(Path(cfg["paths"]["nasa_run"]) / "params.log")
@@ -386,10 +409,11 @@ def check_nasa_run(cfg: dict) -> tuple[list[dict], list[dict]]:
 
     found: dict[str, dict[str, list[Range]]] = {}
     smoothed_diff = {}
-    for chan in labels:
+    for chan, info in labels.items():
         raw = np.load(Path(cfg["paths"]["data_dir"]) / "test" / f"{chan}.npy", mmap_mode="r")[:, 0]
         run = load_nasa_run(cfg["paths"]["nasa_run"], chan, np.array(raw, dtype=np.float64))
-        usual = {"first_row": NASA_WINDOW, "sensor": run.targets, "average_start": chan != "C-2"}
+        usual = {"first_row": NASA_WINDOW, "n_rows": info.num_values, "sensor": run.targets,
+                 "average_start": chan != "C-2"}
         port = dynamic_ranges(run.errors, s, **usual)
         smoothed_diff[chan] = float(np.abs(port.smoothed - run.smoothed).max())
         found[chan] = {
@@ -457,8 +481,10 @@ def cmd_nasa(cfg: dict) -> None:
 # ---------------------------------------------------------------- how far ahead does it look?
 
 
-def measure_look_ahead(scores: np.ndarray, sensor: np.ndarray | None, s: DynamicSettings) -> int:
+def measure_look_ahead(scores: np.ndarray, sensor: np.ndarray | None, window: int, s: DynamicSettings) -> int:
     """Check by experiment which scores each error window uses. Returns the number of windows.
+
+    The scores start at raw row `window` and run to the end of the test file.
 
     For every window, two changes to the input:
     - everything after the window's last row is replaced. The thresholds and alarms up to
@@ -467,22 +493,23 @@ def measure_look_ahead(scores: np.ndarray, sensor: np.ndarray | None, s: Dynamic
       about must change, so the last row is used.
     Together they show that a row looks ahead exactly to the end of its window."""
     n = len(scores)
-    base = dynamic_ranges(scores, s, first_row=0, sensor=sensor)
+    place = {"first_row": window, "n_rows": window + n}
+    base = dynamic_ranges(scores, s, **place, sensor=sensor)
 
     def alarms(result) -> np.ndarray:
         mask = np.zeros(n, dtype=bool)
         for start, end in result.ranges:
-            mask[start : end + 1] = True
+            mask[start - window : end - window + 1] = True
         return mask
 
-    layout = window_layout(n, s)
+    layout = window_layout(n, window + n, s)
     for start, stop, first_new in layout:
         if stop < n:
             later, later_sensor = scores.copy(), None if sensor is None else sensor.copy()
             later[stop:] = scores.max() * 3 + 1 - scores[stop:]
             if later_sensor is not None:
                 later_sensor[stop:] = -5 * later_sensor[stop:] + 3
-            out = dynamic_ranges(later, s, first_row=0, sensor=later_sensor)
+            out = dynamic_ranges(later, s, **place, sensor=later_sensor)
             same = (np.array_equal(out.upper[:stop], base.upper[:stop], equal_nan=True)
                     and np.array_equal(out.lower[:stop], base.lower[:stop], equal_nan=True)
                     and np.array_equal(alarms(out)[:stop], alarms(base)[:stop]))
@@ -490,28 +517,45 @@ def measure_look_ahead(scores: np.ndarray, sensor: np.ndarray | None, s: Dynamic
                 raise AssertionError(f"rows before {stop} changed when only later rows were changed")
         last = scores.copy()
         last[stop - 1] += scores.max() + 1
-        out = dynamic_ranges(last, s, first_row=0, sensor=sensor)
+        out = dynamic_ranges(last, s, **place, sensor=sensor)
         if (out.upper[first_new:stop] == base.upper[first_new:stop]).any():
             raise AssertionError(f"the threshold of window {start}..{stop - 1} ignores its last row")
     return len(layout)
 
 
+def first_score_that_can_alarm(layout: list[tuple[int, int, int]], s: DynamicSettings) -> int:
+    """The first score that can ever be part of an alarm, whatever the scores are.
+
+    Skipped scores cannot. In files where none are skipped there is a second limit: the first
+    `history` smoothed scores are all replaced by one average. A group of k equal values among n
+    is at most sqrt((n - k) / k) standard deviations from the mean, whatever the others are. When
+    that is below z_min, so n < k (1 + z_min^2), the group can never cross a threshold. The
+    earliest alarm is then the buffer in front of the first score after it."""
+    _, stop, skipped = layout[0]
+    if skipped >= s.history or stop >= s.history * (1 + s.z_min**2):
+        return skipped
+    return max(skipped, s.history - s.error_buffer)
+
+
 def look_ahead_row(info: ChannelLabels, window: int, s: DynamicSettings) -> dict:
     """How far ahead each decided row looks in one channel, from the window layout."""
     n = info.num_values - window
-    layout = window_layout(n, s)
+    layout = window_layout(n, info.num_values, s)
     first, later = layout[0], layout[1:]
     decided = np.zeros(n, dtype=bool)
     for _, stop, first_new in layout:
         decided[first_new:stop] = True
     skipped = first[2]
-    silent = sum(not decided[ev.start - window : ev.end - window + 1].any() for ev in info.events)
+    can_alarm = decided.copy()
+    can_alarm[: first_score_that_can_alarm(layout, s)] = False
+    silent = sum(not can_alarm[ev.start - window : ev.end - window + 1].any() for ev in info.events)
     return {
         "chan": info.chan,
         "n_scores": n,
         "windows": len(layout),
         "rows_never_decided_at_start": skipped,
         "rows_never_decided_near_end": int((~decided[skipped:]).sum()),
+        "first_raw_row_that_can_alarm": window + int(np.flatnonzero(can_alarm)[0]),
         "first_window_rows_decided": first[1] - skipped,
         "first_window_max_rows_ahead": first[1] - 1 - skipped,
         "later_rows_decided": sum(stop - first_new for _, stop, first_new in later),
@@ -528,7 +572,7 @@ def cmd_lookahead(cfg: dict) -> None:
     scores = saved_scores(cfg, inp, "lstm")
     rows = []
     for chan, info in inp.labels.items():
-        checked = measure_look_ahead(scores[chan][1], inp.sensor(chan), s) if chan in inp.channels else 0
+        checked = measure_look_ahead(scores[chan][1], inp.sensor(chan), inp.window, s) if chan in inp.channels else 0
         rows.append({**look_ahead_row(info, inp.window, s), "windows_confirmed_by_changing_rows": checked})
         if checked:
             print(", ".join(f"{k} {v}" for k, v in rows[-1].items()))
@@ -536,7 +580,7 @@ def cmd_lookahead(cfg: dict) -> None:
     print(f"{len(rows)} channels, {len(one)} with a single window over the whole file")
     print(f"Furthest look-ahead inside a first window: {max(r['first_window_max_rows_ahead'] for r in rows)} rows")
     print(f"Furthest look-ahead after it: {max(r['later_max_rows_ahead'] for r in rows if r['windows'] > 1)} rows")
-    print("Events in rows it never decides about: "
+    print("Events it can never find: "
           + (", ".join(f"{r['chan']} ({r['events_it_can_never_find']})" for r in rows if r["events_it_can_never_find"])
              or "none"))
     path = Path(cfg["outputs"]["results_dir"]) / "phase6_lookahead.csv"

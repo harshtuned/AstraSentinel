@@ -63,9 +63,9 @@ Where this port differs from telemanom's file:
   models predict one row, so the check uses each row's sensor value once. (n, k) targets are
   accepted too, for the check against NASA's run.
 - Our models score 10 more rows per file than telemanom (it leaves out the last 10), so the
-  batches end 10 rows later, and the short-channel limits of 1800 and 2500 scores are compared
-  with a count that is 10 higher. C-2 is the only channel this moves: it has 1801 scores
-  here and 1791 there.
+  batches end 10 rows later. The short-file limits of 1800 and 2500 are still compared with
+  telemanom's own count, the test rows minus 260, so every file skips the same number of rows
+  as in telemanom. With our own count C-2 would not: it has 1801 scores here and 1791 there.
 - A window whose smoothed scores are all equal raises no alarm. Telemanom gets there by
   pruning, except on a file under 1800 scores, where it stops with an error.
 - Severity scores for each range are left out: nothing here uses them.
@@ -195,13 +195,14 @@ class DynamicSettings:
     max_share: float  # ... or alarms on this share of the window's rows, or more
     error_buffer: int  # rows on each side of an alarm row that become alarms too (error_buffer)
     prune: float  # minimum relative step between peaks (p)
-    short_below: int  # with fewer scores than this, skip `history` rows at the start, not 2 x history
-    shorter_below: int  # with fewer scores than this, skip none
+    forecast_steps: int  # rows telemanom forecasts at once (n_predictions); see rows_to_ignore
+    short_below: int  # in a file shorter than this, skip `history` rows at the start, not 2 x history
+    shorter_below: int  # in a file shorter than this, skip none
     sensor_share: float  # the sensor check's 0.05
 
     def __post_init__(self) -> None:
         for name in ("batch_size", "window_batches", "history", "max_ranges", "error_buffer",
-                     "short_below", "shorter_below"):
+                     "forecast_steps", "short_below", "shorter_below"):
             _check_int(getattr(self, name), name, 1)
         for name in ("smoothing", "z_min", "z_max", "z_step", "max_share", "prune", "sensor_share"):
             value = getattr(self, name)
@@ -281,27 +282,32 @@ def count_windows(n_scores: int, batch_size: int, window_batches: int) -> int:
     return n_windows
 
 
-def window_layout(n_scores: int, s: DynamicSettings) -> list[tuple[int, int, int]]:
+def window_layout(n_scores: int, n_rows: int, s: DynamicSettings) -> list[tuple[int, int, int]]:
     """(start, stop, first_new) of every error window, as score indices.
 
     The window's threshold is computed from scores start..stop-1 and decides about scores
     first_new..stop-1. The first window decides about everything after the skipped rows,
-    each later one only about its last batch.
+    each later one only about its last batch. n_rows: rows in the raw test file.
     """
     last = count_windows(n_scores, s.batch_size, s.window_batches)
     out = []
     for i in range(last + 1):
         start = i * s.batch_size
         stop = n_scores if i == last else start + s.batch_size * s.window_batches
-        out.append((start, stop, rows_to_ignore(n_scores, s) if i == 0 else stop - s.batch_size))
+        out.append((start, stop, rows_to_ignore(n_rows, s) if i == 0 else stop - s.batch_size))
     return out
 
 
-def rows_to_ignore(n_scores: int, s: DynamicSettings) -> int:
-    """Scores at the start that never raise an alarm (telemanom's num_to_ignore)."""
-    if n_scores < s.shorter_below:
+def rows_to_ignore(n_rows: int, s: DynamicSettings) -> int:
+    """Scores at the start that never raise an alarm (telemanom's num_to_ignore).
+
+    n_rows: rows in the raw test file. Telemanom compares its limits with the number of rows it
+    scores itself, n_rows - 260, so that number is used here whatever the model scores.
+    """
+    telemanom_scores = _check_int(n_rows, "n_rows", 1) - s.history - s.forecast_steps
+    if telemanom_scores < s.shorter_below:
         return 0
-    if n_scores < s.short_below:
+    if telemanom_scores < s.short_below:
         return s.history
     return 2 * s.history
 
@@ -398,20 +404,23 @@ def dynamic_ranges(
     s: DynamicSettings,
     *,
     first_row: int,
+    n_rows: int,
     sensor: np.ndarray | None = None,
     average_start: bool = True,
     offset_bug_2018: bool = False,
 ) -> DynamicResult:
     """Predicted ranges of raw rows with telemanom's dynamic threshold.
 
-    Score i belongs to raw row first_row + i. sensor: the actual sensor value of each scored
-    row, to turn on telemanom's sensor check, or None to leave it out (scores that are not in
-    sensor units). average_start=False and offset_bug_2018=True exist only to repeat NASA's
+    Score i belongs to raw row first_row + i, in a test file of n_rows rows. sensor: the actual
+    sensor value of each scored row, to turn on telemanom's sensor check, or None to leave it out
+    (scores that are not in sensor units). average_start=False and offset_bug_2018=True exist only to repeat NASA's
     own run.
     """
     scores = _check_scores(test_scores, "test")
     first_row = _check_int(first_row, "first_row", 0)
     n = len(scores)
+    if _check_int(n_rows, "n_rows", 1) < first_row + n:
+        raise ValueError(f"{n} scores from row {first_row} on do not fit in a file of {n_rows} rows")
     if sensor is not None:
         sensor = np.asarray(sensor, dtype=np.float64)
         if sensor.ndim not in (1, 2) or len(sensor) != n:
@@ -424,7 +433,7 @@ def dynamic_ranges(
     upper, lower = np.full(n, np.nan), np.full(n, np.nan)
     last_used = np.full(n, -1, dtype=np.int64)
     crossed, kept, largest_step = 0, 0, np.nan
-    for start, stop, first_new in window_layout(n, s):
+    for start, stop, first_new in window_layout(n, n_rows, s):
         e_s = smoothed[start:stop]
         last_used[first_new:stop] = stop - 1
         mean, std = float(np.mean(e_s)), float(np.std(e_s))

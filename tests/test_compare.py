@@ -12,7 +12,10 @@ import pytest
 from src.baselines import markdown_table, score_ranges, static_detect
 from src.compare import (
     CHANCE_COLUMNS,
+    NO_CHECK,
+    SAVED_METHODS,
     Inputs,
+    build_rows,
     check_static_is_unchanged,
     load_inputs,
     random_detector_scores,
@@ -48,8 +51,14 @@ def scores(inp):
     return out
 
 
-def test_config_uses_the_sensor_check_for_the_deep_models_only(cfg):
-    assert cfg["threshold"]["dynamic"]["sensor_check"] == ["lstm", "cnn"]
+@pytest.fixture(scope="module")
+def tiny(scores):
+    """The same scores 25 times smaller: too small for the sensor check, fine without it."""
+    return {c: (val * 0.04, test * 0.04) for c, (val, test) in scores.items()}
+
+
+def test_config_uses_the_sensor_check_for_scores_in_sensor_units(cfg):
+    assert cfg["threshold"]["dynamic"]["sensor_check"] == ["lstm", "cnn", "last_value"]
     assert load_config()["chance_test"] == {"n_shifts": 1000, "seed": 42}
 
 
@@ -58,7 +67,8 @@ def test_sensor_is_column_0_of_the_scored_rows(cfg, inp):
     assert np.allclose(inp.sensor("T-1"), raw[250:], atol=1e-6)
 
 
-@pytest.mark.parametrize("method, checked", [("pca", False), ("last_value", False), ("lstm", True), ("cnn", True)])
+@pytest.mark.parametrize("method, checked", [("isolation_forest", False), ("pca", False), ("random", False),
+                                             ("lstm", True), ("cnn", True), ("last_value", True)])
 def test_detectors_get_the_thresholds_of_the_config(cfg, inp, scores, method, checked):
     _, static = run_detector(cfg, inp, method, "static", scores)
     _, dynamic = run_detector(cfg, inp, method, "dynamic", scores)
@@ -69,17 +79,35 @@ def test_detectors_get_the_thresholds_of_the_config(cfg, inp, scores, method, ch
         ev, rw = score_ranges(inp.labels[chan], ranges, 250)
         assert (st["tp"], st["fp"], st["row_tp"], st["row_fp"]) == (ev.tp, ev.fp, rw.tp, rw.fp)
         sensor = inp.sensor(chan) if checked else None
-        expected = dynamic_ranges(test, dynamic_settings(cfg), first_row=250, sensor=sensor)
+        expected = dynamic_ranges(test, dynamic_settings(cfg), first_row=250, n_rows=250 + len(test), sensor=sensor)
         ev, rw = score_ranges(inp.labels[chan], expected.ranges, 250)
         assert (dy["n_ranges"], dy["tp"], dy["row_tp"]) == (len(expected.ranges), ev.tp, rw.tp)
         assert dy["tp"] >= 1  # the burst is found
 
 
-def test_sensor_check_can_change_the_result(cfg, inp, scores):
-    tiny = {c: (val * 0.04, test * 0.04) for c, (val, test) in scores.items()}  # errors up to 0.04
-    assert run_detector(cfg, inp, "last_value", "dynamic", tiny)[0]["tp"] >= 1
-    assert run_detector(cfg, inp, "lstm", "dynamic", tiny)[0]["tp"] == 0
-    assert run_detector(cfg, inp, "lstm", "dynamic", tiny, sensor_check=False)[0]["tp"] >= 1
+@pytest.mark.parametrize("method", ["lstm", "cnn", "last_value"])
+def test_sensor_check_is_on_for_scores_in_sensor_units(cfg, inp, tiny, method):
+    assert run_detector(cfg, inp, method, "dynamic", tiny)[0]["tp"] == 0
+    assert run_detector(cfg, inp, method, "dynamic", tiny, sensor_check=False)[0]["tp"] >= 1
+
+
+@pytest.mark.parametrize("method", ["isolation_forest", "pca", "random"])
+def test_other_scores_get_no_sensor_check(cfg, inp, tiny, method):
+    assert run_detector(cfg, inp, method, "dynamic", tiny)[0]["tp"] >= 1
+
+
+def test_the_table_shows_the_lstm_and_last_value_with_and_without_the_check(cfg, inp, tiny):
+    cfg = copy.deepcopy(cfg)
+    cfg["random_detector"]["seeds"] = [0, 1]
+    summary, per_channel, unchecked = build_rows(cfg, inp, {m: tiny for m in SAVED_METHODS})
+    dynamic = [(r["method"], r["threshold"]) for r in summary if r["threshold"] != "static" and r["stat"] == "value"]
+    assert dynamic == [("isolation_forest", "dynamic"), ("pca", "dynamic"), ("lstm", "dynamic"), ("lstm", NO_CHECK),
+                       ("cnn", "dynamic"), ("last_value", "dynamic"), ("last_value", NO_CHECK)]
+    tp = {(r["method"], r["threshold"]): r["tp"] for r in summary}
+    for method in ("lstm", "last_value"):
+        assert tp[method, "dynamic"] == 0 and tp[method, NO_CHECK] >= 1
+    assert [r["method"] for r in unchecked] == ["lstm", "cnn", "last_value"]
+    assert sum(r["threshold"] == NO_CHECK for r in per_channel) == 3 * len(inp.channels)
 
 
 def test_dynamic_threshold_ignores_validation_scores_and_labels(cfg, inp, scores):

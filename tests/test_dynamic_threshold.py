@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 
 import src.thresholding as thresholding
-from src.compare import check_nasa_run, look_ahead_row, measure_look_ahead
+from src.compare import check_nasa_run, first_score_that_can_alarm, look_ahead_row, measure_look_ahead
 from src.dataset import parse_labels
+from src.reference import load_reference_rows
 from src.thresholding import (
     DynamicSettings,
     count_windows,
@@ -44,6 +45,11 @@ def noisy(n, seed=0, level=0.1):
     return level + 0.01 * np.random.default_rng(seed).random(n)
 
 
+def run(x, s, first_row=250, **options):
+    """The dynamic threshold on scores that run from first_row to the end of the file."""
+    return dynamic_ranges(x, s, first_row=first_row, n_rows=first_row + len(x), **options)
+
+
 # ---------------------------------------------------------------- settings and licence
 
 
@@ -51,7 +57,7 @@ def test_settings_are_telemanoms(s):
     assert (s.batch_size, s.window_batches, s.smoothing, s.history) == (70, 30, 0.05, 250)
     assert (s.z_min, s.z_max, s.z_step, s.max_ranges, s.max_share) == (2.5, 12.0, 0.5, 5, 0.5)
     assert (s.error_buffer, s.prune, s.sensor_share) == (100, 0.13, 0.05)
-    assert (s.short_below, s.shorter_below) == (2500, 1800)
+    assert (s.forecast_steps, s.short_below, s.shorter_below) == (10, 2500, 1800)
     assert s.span == 105
 
 
@@ -102,24 +108,45 @@ def test_number_of_windows(n, later):
 
 
 def test_layout_of_a_long_and_a_short_channel(s):
-    long = window_layout(7830, s)
+    long = window_layout(7830, 8080, s)
     assert long[:2] == [(0, 2100, 500), (70, 2170, 2100)]
     # The last window runs to the end of the file but decides about 70 rows only, so the 60
     # rows between it and the window before are decided by none.
     assert long[-2:] == [(5600, 7700, 7630), (5670, 7830, 7760)]
-    assert window_layout(2014, s) == [(0, 2014, 250)]
+    assert window_layout(2014, 2264, s) == [(0, 2014, 250)]
 
 
-@pytest.mark.parametrize("n, ignored", [(1799, 0), (1800, 250), (2499, 250), (2500, 500)])
-def test_rows_ignored_at_the_start(s, n, ignored):
-    assert rows_to_ignore(n, s) == ignored
+@pytest.mark.parametrize("n_rows, ignored", [(2059, 0), (2060, 250), (2759, 250), (2760, 500)])
+def test_rows_ignored_at_the_start(s, n_rows, ignored):
+    # The limits are 1800 and 2500 rows that telemanom scores, which is the file length minus 260.
+    assert rows_to_ignore(n_rows, s) == ignored
+
+
+def test_every_file_skips_as_many_rows_as_in_telemanom(cfg, s):
+    # num_scored is NASA's own count, read from the published results.
+    labels = parse_labels(cfg["paths"]["labels_csv"], merge_p2=True)
+    for ref in load_reference_rows(cfg["paths"]["nasa_results"]):
+        expected = 0 if ref.num_scored < 1800 else 250 if ref.num_scored < 2500 else 500
+        n_rows = labels[ref.chan].num_values
+        assert rows_to_ignore(n_rows, s) == expected, ref.chan
+        assert window_layout(n_rows - 250, n_rows, s)[0][2] == expected, ref.chan
+
+
+def test_c2_skips_no_rows_although_we_score_1801(cfg, s):
+    n_rows = parse_labels(cfg["paths"]["labels_csv"], merge_p2=True)["C-2"].num_values
+    assert (n_rows - 250, n_rows - 260) == (1801, 1791)  # our count and telemanom's: on either side of 1800
+    x = noisy(1801)
+    assert (run(x, s).last_used == 1800).all()  # every score is decided, from the first one on
+    x[300:360] = 1.0  # raw rows 550 to 609, with a buffer that reaches back before row 500
+    ((start, end),) = run(x, s).ranges
+    assert start < 500 and end > 609
 
 
 def test_sixteen_labelled_channels_get_one_window(cfg, s):
     labels = parse_labels(cfg["paths"]["labels_csv"], merge_p2=True)
     short = [c for c, info in labels.items() if info.num_values - 250 < 2100]
     assert len(short) == 16 and "C-1" in short
-    assert all(len(window_layout(labels[c].num_values - 250, s)) == 1 for c in short)
+    assert all(len(window_layout(labels[c].num_values - 250, labels[c].num_values, s)) == 1 for c in short)
 
 
 # ---------------------------------------------------------------- one window
@@ -171,41 +198,41 @@ def test_a_burst_and_a_dip_are_found_at_the_right_rows(s):
     for level in (0.5, 0.0):  # unusually high, then unusually low scores
         x = noisy(6000)
         x[3000:3100] = level
-        ranges = dynamic_ranges(x, s, first_row=250).ranges
+        ranges = run(x, s).ranges
         assert any(a <= 3250 + 99 and b >= 3250 for a, b in ranges)
         assert all(a >= 3250 - 100 for a, _ in ranges)
-        shifted = dynamic_ranges(x, s, first_row=0).ranges
+        shifted = run(x, s, first_row=0).ranges
         assert [(a + 250, b + 250) for a, b in shifted] == ranges
 
 
 def test_no_alarm_without_an_anomaly_or_in_rows_it_never_decides(s):
-    assert dynamic_ranges(noisy(6000), s, first_row=250).ranges == []
+    assert run(noisy(6000), s).ranges == []
     x = noisy(6000)
     x[100:150] = 1.0  # inside the 500 skipped rows
-    assert all(a >= 250 + 500 for a, _ in dynamic_ranges(x, s, first_row=250).ranges)
+    assert all(a >= 250 + 500 for a, _ in run(x, s).ranges)
 
 
 def test_later_alarms_start_on_a_batch_border(s):
     x = noisy(6000)
     x[3030:3060] = 1.0  # the batch of scores 3010..3079 starts 20 rows before the burst
-    ((start, _),) = dynamic_ranges(x, s, first_row=0).ranges
+    ((start, _),) = run(x, s, first_row=0).ranges
     assert start == 3010
 
 
 def test_flat_scores_raise_no_alarm(s):
     for n in (1000, 2014, 6000):
         for value in (0.0, 0.7):
-            assert dynamic_ranges(np.full(n, value), s, first_row=250).ranges == []
+            assert run(np.full(n, value), s).ranges == []
 
 
 def test_sensor_check_ignores_errors_that_are_small_for_the_sensor(s):
     x = noisy(6000, level=0.001) * 0.1
     x[3000:3100] = 0.04
     sensor = np.sin(np.arange(6000) / 20)
-    assert dynamic_ranges(x, s, first_row=0).ranges  # found without the check
-    assert dynamic_ranges(x, s, first_row=0, sensor=sensor).ranges == []  # max error below 0.05
+    assert run(x, s).ranges  # found without the check
+    assert run(x, s, sensor=sensor).ranges == []  # max error below 0.05
     # Ten times larger errors pass it.
-    assert dynamic_ranges(10 * x, s, first_row=0, sensor=sensor).ranges
+    assert run(10 * x, s, sensor=sensor).ranges
 
 
 def test_pruning_depends_on_the_level_of_the_scores(s):
@@ -214,20 +241,23 @@ def test_pruning_depends_on_the_level_of_the_scores(s):
     # Isolation Forest, whose scores start near 0.4, can end with no dynamic alarm.
     x = noisy(6000, level=0.0)
     x[3000:3100] = 0.1
-    low, high = (dynamic_ranges(x + base, s, first_row=0) for base in (0.0, 1.0))
+    low, high = (run(x + base, s) for base in (0.0, 1.0))
     assert low.ranges and low.kept > 0 and low.largest_step > s.prune
     assert high.ranges == [] and high.crossed > 0 and high.kept == 0 and high.largest_step < s.prune
 
 
 def test_bad_input_raises(s):
     with pytest.raises(ValueError, match="NaN"):
-        dynamic_ranges(np.array([0.1, np.nan]), s, first_row=0)
-    with pytest.raises(TypeError):
-        dynamic_ranges(noisy(100), s)  # first_row has no default
+        run(np.array([0.1, np.nan]), s)
+    for missing in ({"first_row": 250}, {"n_rows": 350}):  # neither has a default
+        with pytest.raises(TypeError):
+            dynamic_ranges(noisy(100), s, **missing)
+    with pytest.raises(ValueError, match="do not fit in a file of 349 rows"):
+        dynamic_ranges(noisy(100), s, first_row=250, n_rows=349)
     with pytest.raises(ValueError, match="one row per score"):
-        dynamic_ranges(noisy(100), s, first_row=0, sensor=np.zeros(99))
+        run(noisy(100), s, sensor=np.zeros(99))
     with pytest.raises(ValueError, match="sensor holds NaN"):
-        dynamic_ranges(noisy(100), s, first_row=0, sensor=np.full(100, np.nan))
+        run(noisy(100), s, sensor=np.full(100, np.nan))
 
 
 # ---------------------------------------------------------------- look-ahead
@@ -236,9 +266,9 @@ def test_bad_input_raises(s):
 def test_look_ahead_ends_exactly_at_the_end_of_the_window(s):
     x = noisy(2400)
     sensor = np.sin(np.arange(2400) / 20)
-    assert measure_look_ahead(x, None, s) == 5
-    assert measure_look_ahead(x, sensor, s) == 5
-    used = dynamic_ranges(x, s, first_row=0).last_used
+    assert measure_look_ahead(x, None, 250, s) == 5
+    assert measure_look_ahead(x, sensor, 250, s) == 5
+    used = run(x, s).last_used
     assert used[250] - 250 == 1849  # first decided row of the first window
     assert used[2100] - 2100 == 69 and used[2169] == 2169
     assert (used[:250] == -1).all() and (used[2310:2330] == -1).all()  # never decided
@@ -250,7 +280,24 @@ def test_look_ahead_numbers(cfg, s):
     assert (a4["rows_never_decided_at_start"], a4["rows_never_decided_near_end"]) == (500, 60)
     assert (a4["first_window_max_rows_ahead"], a4["later_max_rows_ahead"]) == (1599, 69)
     rows = {c: look_ahead_row(info, 250, s) for c, info in labels.items()}
+    first = {c: rows[c]["first_raw_row_that_can_alarm"] for c in ("A-4", "D-14", "C-2")}
+    assert first == {"A-4": 750, "D-14": 500, "C-2": 400}
     assert [c for c, r in rows.items() if r["events_it_can_never_find"]] == ["C-2"]
+
+
+def test_the_averaged_start_hides_the_early_event_of_c2(s):
+    # C-2 skips no rows, but its first 250 smoothed scores are all replaced by one average. 250
+    # equal values among 1801 are at most sqrt(1551 / 250) = 2.49 std from the mean, and the
+    # lowest threshold is 2.5 std. The event at raw rows 290 to 390 ends before the 100-row
+    # buffer of the next score, so no score can make it an alarm, however large.
+    assert first_score_that_can_alarm([(0, 1801, 0)], s) == 150
+    assert first_score_that_can_alarm([(0, 1813, 0)], s) == 0  # from here on, 2.5 std is possible
+    for level in (0.0, 1.0, 1e6):
+        x = noisy(1801)
+        x[40:141] = level
+        assert all(start >= 400 for start, _ in run(x, s).ranges)
+    # Telemanom leaves the average out for C-2 by name. Only then is the event found.
+    assert any(a <= 390 and b >= 290 for a, b in run(x, s, average_start=False).ranges)
 
 
 # ---------------------------------------------------------------- against NASA's own run

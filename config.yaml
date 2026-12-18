@@ -35,7 +35,9 @@ threshold:
     floor: 1.0e-6      # keeps a threshold above 0 when every validation score is 0
     join_gap: 10       # flagged rows at most this many rows apart join into one range; no padding
   dynamic:
-    sensor_check: [lstm, cnn]  # use telemanom's sensor check for these; other scores get none
+    # Telemanom's sensor check is for scores in sensor units. Last value was added after the
+    # first results were seen; the results table also shows it and the LSTM without the check.
+    sensor_check: [lstm, cnn, last_value]
     telemanom:         # telemanom's own values, never tuned here
       batch_size: 70       # rows per step of the error window
       window_batches: 30   # batches per window: 30 x 70 = 2100 rows
@@ -47,8 +49,9 @@ threshold:
       max_share: 0.5       # ... or with alarms on half of the window's rows or more
       error_buffer: 100    # rows on each side of an alarm row that become alarms too
       prune: 0.13          # p: smallest relative step between peaks that keeps a range
-      short_below: 2500    # under this many scores, skip 250 rows at the start instead of 500
-      shorter_below: 1800  # under this many, skip none
+      forecast_steps: 10   # telemanom forecasts 10 rows ahead, so it scores (test rows - 250 - 10) rows
+      short_below: 2500    # if that number is below this, skip 250 rows at the start instead of 500
+      shorter_below: 1800  # if it is below this, skip none
       sensor_share: 0.05   # sensor check: errors must exceed 5% of the sensor's spread
 
 chance_test:           # slide each detector's alarms along every channel and score them again
