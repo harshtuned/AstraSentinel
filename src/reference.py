@@ -13,20 +13,25 @@ Its num_test_values column is not the length of the test file. It is the number 
 NASA's model scored, 260 fewer: the first 250 rows only fill the first input window, and
 the last 10 rows have no prediction. That holds for all 82 rows and is checked below.
 
-It is used for two things only:
+It is used for three things only:
 - tests: its ranges, scored by src/evaluate.py, must give the counts NASA published;
 - the "NASA reference" row of a results table: its ranges are scored with our own code,
-  next to our models, so the comparison uses one scoring method.
-Nothing from it is loaded into a model, a score, a threshold or a setting.
+  next to our models, so the comparison uses one scoring method;
+- checking our port of telemanom's threshold, together with the folder of NASA's own run
+  (predictions y_hat, smoothed errors and params.log, part of the data download).
+Nothing from either is loaded into a model, a score, a threshold or a setting.
 """
 
 from __future__ import annotations
 
 import ast
 import csv
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 from src.dataset import ChannelLabels, Event
 
@@ -149,3 +154,54 @@ def reference_predictions(path: str | Path, labels: dict[str, ChannelLabels]) ->
     if missing:
         raise ValueError(f"No NASA results for labelled channel(s): {missing}")
     return {chan: merge_ranges(by_chan[chan]) for chan in labels}
+
+
+# ---------------------------------------------------------------- NASA's own run (a check only)
+
+NASA_WINDOW = 250  # the first 250 test rows fill the first input window, so y_hat[i] is row 250 + i
+NASA_STEPS = 10  # telemanom forecasts 10 steps; y_hat is the forecast of the first one
+
+
+@dataclass(frozen=True)
+class NasaRun:
+    """One channel of NASA's run. Item i of each array belongs to raw test row 250 + i."""
+
+    errors: np.ndarray  # |y_hat - sensor|, before smoothing
+    targets: np.ndarray  # (n, 10): the sensor at rows 250 + i .. 259 + i, telemanom's y_test
+    smoothed: np.ndarray  # the smoothed errors NASA saved
+
+
+def load_nasa_run(run_dir: str | Path, chan: str, test_sensor: np.ndarray) -> NasaRun:
+    """NASA's errors for one channel. test_sensor is column 0 of the raw test file, float64."""
+    arrays = {}
+    for name in ("y_hat", "smoothed_errors"):
+        path = Path(run_dir) / name / f"{chan}.npy"
+        if not path.is_file():
+            raise FileNotFoundError(f"NASA run file not found: {path}")
+        arrays[name] = np.load(path, allow_pickle=False)
+        if arrays[name].shape != (len(test_sensor) - NASA_UNSCORED_ROWS,):
+            raise ValueError(f"{path}: shape {arrays[name].shape} does not fit {len(test_sensor)} test rows")
+    n = len(arrays["y_hat"])
+    targets = np.lib.stride_tricks.sliding_window_view(test_sensor, NASA_STEPS)[NASA_WINDOW : NASA_WINDOW + n]
+    return NasaRun(np.abs(arrays["y_hat"] - targets[:, 0]), targets, arrays["smoothed_errors"])
+
+
+def parse_run_log(path: str | Path) -> tuple[list[tuple[str, tuple[int, int, int]]], tuple[int, int, int]]:
+    """(channel, (TP, FP, FN)) for each label row in params.log, in file order, and the final totals."""
+    text = Path(path).read_text(encoding="utf-8")
+    rows = [
+        (chan, (int(tp), int(fp), int(fn)))
+        for chan, tp, fp, fn in re.findall(
+            r"Stream # \d+: (\S+)\s(?:(?!Stream #).)*?INFO TP: (\d+)\s+FP: (\d+)\s+FN: (\d+)", text, re.S
+        )
+    ]
+    if not rows or len(rows) != len(re.findall(r"Stream # \d+:", text)):
+        raise ValueError(f"{path}: could not read the counts of every channel")
+    found = [re.findall(rf"INFO {name}: (\d+)", text)
+             for name in ("True Positives", "False Positives", "False Negatives")]
+    if any(len(f) != 1 for f in found):
+        raise ValueError(f"{path}: no single set of final totals")
+    totals = (int(found[0][0]), int(found[1][0]), int(found[2][0]))
+    if totals != tuple(sum(r[1][k] for r in rows) for k in range(3)):
+        raise ValueError(f"{path}: the final totals are not the sum of the channels")
+    return rows, totals

@@ -404,7 +404,8 @@ def per_channel_row(method: str, seed: int | str, rows: ChannelRows, n_component
     }
 
 
-def mean_and_std(method: str, threshold: str, per_seed: list[dict], flooded: Counter) -> list[dict]:
+def mean_and_std(method: str, threshold: str, per_seed: list[dict], flooded: Counter,
+                 extra_fields: tuple[str, ...] = ()) -> list[dict]:
     """Mean and sample standard deviation (ddof=1) of every metric over the seeds."""
     n = len(per_seed)
     if n < 2:
@@ -414,7 +415,7 @@ def mean_and_std(method: str, threshold: str, per_seed: list[dict], flooded: Cou
     for stat, fn in (("mean", np.mean), ("std", lambda v: np.std(v, ddof=1))):
         row = {"method": method, "threshold": threshold, "stat": f"{stat} of {n} seeds",
                "channels": per_seed[0]["channels"], "flooded_channels": flooded_text}
-        for field in NUMERIC_FIELDS:
+        for field in (*NUMERIC_FIELDS, *extra_fields):
             row[field] = float(fn(np.array([r[field] for r in per_seed], dtype=np.float64)))
         out.append(row)
     return out
@@ -446,11 +447,15 @@ METHOD_NAMES = {
 }
 
 
-def markdown_table(summary: list[dict]) -> str:
-    """The summary as a Markdown table. Random-detector rows are shown as mean ± std."""
+def markdown_table(summary: list[dict], extra: tuple[tuple[str, str, int], ...] = ()) -> str:
+    """The summary as a Markdown table. Random-detector rows are shown as mean ± std.
+
+    extra: more columns before the last one, as (header, field, digits).
+    """
     header = ("| Method | Threshold | TP | FP | FN | Precision | Recall | F1 | F0.5 | Recall point | "
-              "Recall contextual | Rows under alarm | Row precision | Row recall | Row F1 | Flooded channels |")
-    lines = [header, "|" + "---|" * 16]
+              "Recall contextual | Rows under alarm | Row precision | Row recall | Row F1 | "
+              + "".join(f"{name} | " for name, _, _ in extra) + "Flooded channels |")
+    lines = [header, "|" + "---|" * (16 + len(extra))]
     metric_fields = ["precision", "recall", "f1", "f0_5", "recall_point", "recall_contextual"]
     row_fields = ["row_precision", "row_recall", "row_f1"]
     i = 0
@@ -462,6 +467,7 @@ def markdown_table(summary: list[dict]) -> str:
             metrics = [format_metric(r[f]) for f in metric_fields]
             alarm = f"{format_metric(r['alarm_pct'])}%"
             rows = [format_metric(r[f]) for f in row_fields]
+            rows += [format_metric(r[f], digits) for _, f, digits in extra]
             i += 1
         else:
             m, s = r, summary[i + 1]
@@ -472,6 +478,7 @@ def markdown_table(summary: list[dict]) -> str:
             metrics = [f"{format_metric(m[f])} ± {format_metric(s[f])}" for f in metric_fields]
             alarm = f"{format_metric(m['alarm_pct'])}% ± {format_metric(s['alarm_pct'])}"
             rows = [f"{format_metric(m[f])} ± {format_metric(s[f])}" for f in row_fields]
+            rows += [f"{format_metric(m[f], d)} ± {format_metric(s[f], d)}" for _, f, d in extra]
             i += 2
         lines.append("| " + " | ".join([name, r["threshold"], *counts, *metrics, alarm, *rows,
                                          r["flooded_channels"]]) + " |")

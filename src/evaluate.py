@@ -35,6 +35,10 @@ no false alarm at all. Row-level counts every scored row once, over rows first_r
 - A channel is "flooded" when its alarms cover more than half of its normal rows
   (FP > (FP + TN) / 2). Flooded channels are listed by name.
 Row counts are also summed over channels before precision, recall and F1 are computed.
+
+Chance test: a detector with many alarm rows gets some row F1 by luck alone. shift_test
+slides its alarms along each channel by random offsets and asks how often the moved alarms
+score lower than the real ones.
 """
 
 from __future__ import annotations
@@ -43,6 +47,8 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields
 from numbers import Integral
+
+import numpy as np
 
 from src.dataset import CLASSES, Event
 
@@ -388,6 +394,68 @@ def compute_row_scores(per_channel: Mapping[str, RowCounts]) -> RowScores:
         f1=f_beta(total.tp, total.fp, total.fn, 1.0),
         flooded=tuple(chan for chan, counts in per_channel.items() if counts.flooded),
     )
+
+
+# ---------------------------------------------------------------- chance test
+
+
+@dataclass(frozen=True)
+class ShiftTest:
+    """The real row F1 next to the row F1 of the same alarms at random places."""
+
+    row_f1: float
+    shifted_row_f1: np.ndarray  # one value per shift
+    percentile: float  # % of shifts with a row F1 strictly below the real one; nan without alarms
+
+    @property
+    def chance_row_f1(self) -> float:
+        """Mean row F1 over the shifts: what this amount of alarm gets by luck."""
+        return float(self.shifted_row_f1.mean())
+
+
+def shift_test(
+    channels: Mapping[str, tuple[Sequence[Event], Iterable[Sequence[int]], int]],
+    first_row: int,
+    n_shifts: int,
+    seed: int,
+) -> ShiftTest:
+    """Compare the row F1 with that of the same alarms slid along each channel.
+
+    channels maps a name to (events, predicted ranges, rows in the test file). In every shift
+    each channel's alarms move together by one random offset of 1..n-1 rows, where n is the
+    channel's number of scored rows. An alarm that leaves the end comes back at first_row, so
+    the number, length and spacing of the alarms stay the same and only their place changes.
+    Each channel gets its own offset, then rows are summed over channels as usual.
+
+    The offsets depend only on the seed, the channel order and the channel lengths, so every
+    detector is tested with the same ones. Ties count against the detector.
+    """
+    if isinstance(n_shifts, bool) or not isinstance(n_shifts, Integral) or n_shifts < 1:
+        raise ValueError(f"n_shifts must be a positive int, got {n_shifts!r}")
+    if not channels:
+        raise ValueError("no channels to test")
+    rng = np.random.default_rng(seed)
+    real = RowCounts()
+    shifted_tp = np.zeros(int(n_shifts), dtype=np.int64)
+    for chan, (events, predicted, n_rows) in channels.items():
+        predicted = list(predicted)
+        real = real + count_rows(events, predicted, n_rows, first_row, chan=chan)  # checks every range
+        n = n_rows - first_row
+        offsets = rng.integers(1, n, size=int(n_shifts))
+        is_event = np.zeros(n, dtype=np.int64)
+        for ev in events:
+            is_event[ev.start - first_row : ev.end - first_row + 1] = 1
+        # Event rows before each position, over two copies of the channel, so a range that
+        # passes the end continues at the start.
+        total = np.concatenate(([0], np.cumsum(np.concatenate((is_event, is_event)))))
+        for start, end in predicted:
+            first = start - first_row + offsets
+            shifted_tp += total[first + (end - start + 1)] - total[first]
+    flagged_plus_true = real.alarm + real.tp + real.fn  # the same for every shift
+    if flagged_plus_true == 0:
+        raise ValueError("no events and no alarms: row F1 is undefined")
+    percentile = 100.0 * float(np.mean(shifted_tp < real.tp)) if real.alarm else math.nan
+    return ShiftTest(f_beta(real.tp, real.fp, real.fn, 1.0), 2.0 * shifted_tp / flagged_plus_true, percentile)
 
 
 def format_metric(value: float, digits: int = 3) -> str:

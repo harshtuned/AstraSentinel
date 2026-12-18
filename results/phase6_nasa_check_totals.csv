@@ -1,0 +1,7 @@
+source,tp,fp,fn
+NASA's published ranges (GitHub CSV),87,13,18
+NASA's log of the 2018 run (params.log),84,11,21
+"our port, telemanom's current rules",87,13,18
+our port with the 2018 pruning bug,84,11,21
+our port without telemanom's exception for C-2,86,13,19
+"our port, sensor check on 1 target per row instead of 10",87,13,18

@@ -15,9 +15,13 @@ Two files copied unchanged from NASA JPL's telemanom repository,
 through `src/evaluate.py` and checks that our scoring gives the same counts.
 `tests/test_reference.py` checks that `src/reference.py` reads it the same way.
 
-It is used for two things only: testing the scoring code, and the "NASA reference" row of our
-results tables, where its ranges are scored with our own code next to our models. No model,
-score, threshold or setting in this project is built from it.
+It is used for three things only: testing the scoring code, checking our port of telemanom's
+dynamic threshold (`python -m src.compare nasa`), and the "NASA reference" row of our results
+tables, where its ranges are scored with our own code next to our models. No model, score,
+threshold or setting in this project is built from it.
+
+The port itself is in `src/thresholding.py`, written from `telemanom/errors.py` at the same
+commit. The licence text is repeated there.
 
 Its `num_test_values` column is 260 less than the length of each test file: it counts the rows
 NASA's model scored (the first 250 rows fill the first input window, and the last 10 have no

@@ -8,6 +8,7 @@ paths:                                # inputs: each one must already exist
   data_dir: data                      # holds train/ and test/; read-only
   labels_csv: labeled_anomalies.csv   # NASA's labels; read-only, committed
   nasa_results: tests/fixtures/2018-05-19_15.00.10.csv  # telemanom's published detections: a reference row only
+  nasa_run: data/2018-05-19_15.00.10  # NASA's own run: only to check our port of its threshold
 
 outputs:                              # folders the scripts write; created when needed
   results_dir: results                # result tables (committed)
@@ -33,6 +34,26 @@ threshold:
     percentile: 99     # threshold = max(99th percentile of validation scores, floor)
     floor: 1.0e-6      # keeps a threshold above 0 when every validation score is 0
     join_gap: 10       # flagged rows at most this many rows apart join into one range; no padding
+  dynamic:
+    sensor_check: [lstm, cnn]  # use telemanom's sensor check for these; other scores get none
+    telemanom:         # telemanom's own values, never tuned here
+      batch_size: 70       # rows per step of the error window
+      window_batches: 30   # batches per window: 30 x 70 = 2100 rows
+      smoothing: 0.05      # EWMA span = 0.05 x 2100 = 105 rows
+      z_min: 2.5           # candidate thresholds: mean + z x std for z = 2.5, 3.0, ..., 11.5
+      z_max: 12.0          # used when no candidate qualifies
+      z_step: 0.5
+      max_ranges: 5        # a candidate with more ranges than this in one window is rejected
+      max_share: 0.5       # ... or with alarms on half of the window's rows or more
+      error_buffer: 100    # rows on each side of an alarm row that become alarms too
+      prune: 0.13          # p: smallest relative step between peaks that keeps a range
+      short_below: 2500    # under this many scores, skip 250 rows at the start instead of 500
+      shorter_below: 1800  # under this many, skip none
+      sensor_share: 0.05   # sensor check: errors must exceed 5% of the sensor's spread
+
+chance_test:           # slide each detector's alarms along every channel and score them again
+  n_shifts: 1000
+  seed: 42             # the same offsets for every row of the table
 
 baselines:
   pca:

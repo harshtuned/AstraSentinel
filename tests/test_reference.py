@@ -4,14 +4,17 @@ tests/test_evaluate.py parses the same file with its own code. These tests check
 src/reference.py, which the results tables use, gives exactly the same numbers.
 """
 
+import numpy as np
 import pytest
 
 from src.dataset import parse_labels
 from src.evaluate import compute_row_scores, compute_scores, count_channel, count_rows, sum_counts
 from src.reference import (
     NASA_UNSCORED_ROWS,
+    load_nasa_run,
     load_reference_rows,
     merge_ranges,
+    parse_run_log,
     reference_predictions,
 )
 from src.utils import load_config
@@ -160,3 +163,45 @@ def test_file_must_match_the_labels(tmp_path, labels):
         reference_predictions(write(tmp_path, HEADER, ok.replace("SMAP", "MSL")), one)
     with pytest.raises(ValueError, match="NASA scored"):
         reference_predictions(write(tmp_path, HEADER, ok.replace(f",{n},", f",{n + 1},")), one)
+
+
+# ---------------------------------------------------------------- NASA's own run
+
+
+def test_run_log_totals_are_the_sum_of_its_channels(cfg, rows):
+    log, totals = parse_run_log(cfg["paths"]["nasa_run"] / "params.log")
+    assert totals == (84, 11, 21)
+    assert [c for c, _ in log] == [r.chan for r in rows]  # 82 label rows, P-2 twice
+    assert log[0] == ("P-1", (2, 1, 1))
+
+
+def test_bad_run_logs_raise(tmp_path):
+    one = "INFO Stream # 1: A-1\nINFO TP: 1  FP: 0  FN: 2\n"
+    end = "INFO True Positives: {} \nINFO False Positives: 0 \nINFO False Negatives: 2\n"
+    path = tmp_path / "params.log"
+    path.write_text(one + end.format(1), encoding="utf-8")
+    assert parse_run_log(path) == ([("A-1", (1, 0, 2))], (1, 0, 2))
+    for text, match in (
+        (one + end.format(5), "not the sum"),
+        (one, "final totals"),
+        (one + "INFO Stream # 2: A-2\n" + end.format(1), "every channel"),
+        ("", "every channel"),
+    ):
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            parse_run_log(path)
+
+
+def test_nasa_run_is_aligned_with_raw_rows(tmp_path):
+    for name in ("y_hat", "smoothed_errors"):
+        (tmp_path / name).mkdir()
+        np.save(tmp_path / name / "X.npy", np.zeros(40))
+    sensor = np.arange(300.0)  # 300 test rows: 40 scored, 250 before and 10 after
+    run = load_nasa_run(tmp_path, "X", sensor)
+    assert (run.errors[0], run.errors[-1]) == (250, 289)  # y_hat[i] belongs to raw row 250 + i
+    assert run.targets.shape == (40, 10)
+    assert (run.targets[0, 9], run.targets[-1, 9]) == (259, 298)
+    with pytest.raises(ValueError, match="does not fit"):
+        load_nasa_run(tmp_path, "X", np.arange(301.0))
+    with pytest.raises(FileNotFoundError):
+        load_nasa_run(tmp_path, "Y", sensor)

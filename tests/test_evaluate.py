@@ -30,6 +30,7 @@ from src.evaluate import (
     count_rows,
     f_beta,
     format_metric,
+    shift_test,
     sum_counts,
 )
 from src.utils import load_config
@@ -624,3 +625,60 @@ def test_one_alarm_over_everything_fools_event_level_only(cfg, labels, window):
     assert round(rows.f1, 3) == 0.185
     assert rows.alarm_pct == 100.0
     assert rows.flooded == tuple(starters)  # all five channels flooded
+
+
+# ---------------------------------------------------------------- chance test
+
+
+def test_shift_test_matches_moving_the_alarms_by_hand():
+    chans = {
+        "X": ([ev(300, 349), ev(700, 799)], [(310, 320), (690, 720), (980, 999)], 1000),
+        "Y": ([ev(400, 430)], [(395, 440)], 600),
+    }
+    first_row, n_shifts, seed = 250, 40, 7
+    result = shift_test(chans, first_row, n_shifts, seed)
+    rng = np.random.default_rng(seed)
+    tp = np.zeros(n_shifts)
+    flagged = true = real_tp = 0
+    for events, predicted, n_rows in chans.values():
+        is_event, is_alarm = np.zeros(n_rows, bool), np.zeros(n_rows, bool)
+        for e in events:
+            is_event[e.start : e.end + 1] = True
+        for start, end in predicted:
+            is_alarm[start : end + 1] = True
+        is_event, is_alarm = is_event[first_row:], is_alarm[first_row:]
+        offsets = rng.integers(1, n_rows - first_row, size=n_shifts)
+        tp += [(np.roll(is_alarm, d) & is_event).sum() for d in offsets]  # wraps around
+        flagged, true = flagged + is_alarm.sum(), true + is_event.sum()
+        real_tp += (is_alarm & is_event).sum()
+    assert np.allclose(result.shifted_row_f1, 2 * tp / (flagged + true))
+    assert result.row_f1 == pytest.approx(2 * real_tp / (flagged + true))
+    assert result.percentile == 100 * np.mean(tp < real_tp)
+    assert result.chance_row_f1 == pytest.approx(result.shifted_row_f1.mean())
+
+
+def test_shift_test_extremes():
+    events = [ev(500, 599)]
+    perfect = shift_test({"X": (events, [(500, 599)], 5000)}, 250, 1000, 42)
+    assert perfect.row_f1 == 1.0 and perfect.percentile == 100.0
+    assert perfect.chance_row_f1 < 0.1
+    # One alarm over everything is the same wherever it is moved, so it beats no shift.
+    everything = shift_test({"X": (events, [(250, 4999)], 5000)}, 250, 1000, 42)
+    assert everything.percentile == 0.0
+    assert everything.chance_row_f1 == pytest.approx(everything.row_f1)
+    nothing = shift_test({"X": (events, [], 5000)}, 250, 1000, 42)
+    assert nothing.row_f1 == 0.0 and math.isnan(nothing.percentile)
+
+
+def test_shift_test_repeats_with_the_seed_and_checks_its_input():
+    chans = {"X": ([ev(500, 599)], [(450, 520)], 2000)}
+    a, b = (shift_test(chans, 250, 100, 1).shifted_row_f1 for _ in range(2))
+    assert np.array_equal(a, b)
+    assert not np.array_equal(a, shift_test(chans, 250, 100, 2).shifted_row_f1)
+    for bad in (0, 2.5, True):
+        with pytest.raises(ValueError, match="n_shifts"):
+            shift_test(chans, 250, bad, 1)
+    with pytest.raises(ValueError, match="no channels"):
+        shift_test({}, 250, 100, 1)
+    with pytest.raises(ValueError, match="before the first scored"):
+        shift_test({"X": ([ev(500, 599)], [(100, 120)], 2000)}, 250, 100, 1)
