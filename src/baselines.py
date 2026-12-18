@@ -287,6 +287,29 @@ def random_scores(rng: np.random.Generator, n_val: int, n_test: int) -> tuple[np
     return rng.random(n_val), rng.random(n_test)
 
 
+def last_value_scores(train_sensor: np.ndarray, test_sensor: np.ndarray, val_first_row: int,
+                      test_first_row: int) -> tuple[np.ndarray, np.ndarray]:
+    """Scores of the simplest forecast, "the next value equals the current one": |sensor[t] - sensor[t-1]|.
+
+    A sanity row beside the random detector: a forecasting model that does not beat it on
+    validation error has learned little beyond "the sensor changes slowly".
+    val[i] is for training row val_first_row + i (to the end of the training file), test[i]
+    for test row test_first_row + i (to the end of the test file), the same rows as every
+    model. Only the sensor (column 0) is used.
+    """
+    out = []
+    for name, sensor, first in (("train", train_sensor, val_first_row), ("test", test_sensor, test_first_row)):
+        x = np.asarray(sensor, dtype=np.float64)
+        if x.ndim != 1:
+            raise ValueError(f"{name} sensor must be 1-D, got shape {x.shape}")
+        if isinstance(first, bool) or not isinstance(first, (int, np.integer)) or not 1 <= first < len(x):
+            raise ValueError(f"{name} first row must be an int in 1..{len(x) - 1}, got {first!r}")
+        if not np.isfinite(x).all():
+            raise ValueError(f"{name} sensor holds NaN or infinite values")
+        out.append(np.abs(x[first:] - x[first - 1 : -1]))
+    return out[0], out[1]
+
+
 # ---------------------------------------------------------------- scoring and tables
 
 
@@ -417,6 +440,9 @@ METHOD_NAMES = {
     "pca": "PCA",
     "random": "Random scores",
     "nasa_reference": "NASA telemanom (published)",
+    "lstm": "LSTM forecaster",
+    "cnn": "1D-CNN autoencoder",
+    "last_value": "Last value (sanity)",
 }
 
 

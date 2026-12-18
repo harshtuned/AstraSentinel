@@ -9,3 +9,5 @@ data/
 .pytest_cache/
 # Saved model scores: large, rebuilt by the scripts
 results/scores/
+# Deep-model checkpoints: large, rebuilt by the scripts
+results/checkpoints/

@@ -16,6 +16,7 @@ from src.baselines import (
     ChannelRows,
     IsolationForestBaseline,
     PCABaseline,
+    last_value_scores,
     load_channel_rows,
     make_baseline,
     markdown_table,
@@ -331,3 +332,34 @@ def test_save_scores(tmp_path, cfg):
         assert np.array_equal(saved["val_scores"], s.val)
         assert int(saved["test_first_row"]) == 250 and int(saved["val_first_row"]) == 299
         assert np.array_equal(saved["mask"], rows.mask)
+
+
+# ---------------------------------------------------------------- last-value check
+
+
+def test_last_value_scores_by_hand():
+    train = np.array([0.0, 1.0, 3.0, 2.0, 2.0])
+    test = np.array([5.0, 4.0, 4.5, 1.0])
+    val, tst = last_value_scores(train, test, val_first_row=3, test_first_row=2)
+    assert val.tolist() == [1.0, 0.0]  # rows 3 and 4: |2 - 3|, |2 - 2|
+    assert tst.tolist() == [0.5, 3.5]  # rows 2 and 3: |4.5 - 4|, |1 - 4.5|
+
+
+def test_last_value_scores_cover_the_same_rows_as_every_model(cfg):
+    rows = load_channel_rows(cfg, "A-4")
+    train = load_channel("A-4", "train", cfg["paths"]["data_dir"], 25)
+    test = load_channel("A-4", "test", cfg["paths"]["data_dir"], 25)
+    val, tst = last_value_scores(train[:, 0], test[:, 0], rows.val_first_row, rows.test_first_row)
+    assert len(val) == len(rows.val) == 488 and len(tst) == len(rows.test) == 7830
+    assert tst[0] == abs(float(test[250, 0]) - float(test[249, 0]))
+    assert val[-1] == abs(float(train[-1, 0]) - float(train[-2, 0]))
+
+
+def test_last_value_scores_reject_bad_input():
+    x = np.zeros(10)
+    with pytest.raises(ValueError):
+        last_value_scores(x, x, val_first_row=0, test_first_row=5)  # row 0 has no earlier row
+    with pytest.raises(ValueError):
+        last_value_scores(x, x, val_first_row=5, test_first_row=10)
+    with pytest.raises(ValueError):
+        last_value_scores(np.zeros((10, 2)), x, val_first_row=5, test_first_row=5)
