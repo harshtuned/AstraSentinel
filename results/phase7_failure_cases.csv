@@ -1,0 +1,70 @@
+case,chan,measure,value,meaning
+missed event,A-9,train_rows,762,rows in the training file
+missed event,A-9,static_threshold,0.0007449007034301758,99th percentile of the validation scores
+missed event,A-9,train_sensor_min,-1.0,lowest training sensor value
+missed event,A-9,train_sensor_max,1.0,highest training sensor value
+missed event,A-9,event_start,4569,first row of the event
+missed event,A-9,event_end,8433,last row of the event
+missed event,A-9,event_rows,3865,length of the event
+missed event,A-9,dynamic_window_rows,2100,rows the dynamic threshold compares with
+missed event,A-9,train_sensor_min_distance_from_0,0.9833884239196777,smallest |sensor| in training
+missed event,A-9,sensor_mean_before,-0.2364212831548976,"mean sensor, scored rows before the event"
+missed event,A-9,sensor_max_distance_from_0_before,0.641375720500946,largest |sensor| before the event
+missed event,A-9,sensor_mean_inside,-0.8316851331684907,mean sensor inside the event
+missed event,A-9,largest_step_inside,0.007223308086395264,largest |sensor[t] - sensor[t-1]| in the event
+missed event,A-9,score_mean_before,0.1711286952225345,"mean LSTM score, scored rows before the event"
+missed event,A-9,score_mean_inside,0.11425380453101106,mean LSTM score inside the event
+false alarm,E-13,train_rows,2880,rows in the training file
+false alarm,E-13,static_threshold,0.7126536071300507,99th percentile of the validation scores
+false alarm,E-13,train_sensor_min,-1.0,lowest training sensor value
+false alarm,E-13,train_sensor_max,1.0,highest training sensor value
+false alarm,E-13,alarm_start,1315,first row of the alarm
+false alarm,E-13,alarm_end,1683,last row of the alarm
+false alarm,E-13,alarm_rows,369,length of the alarm
+false alarm,E-13,rows_over_threshold,59,alarm rows whose smoothed score reaches the threshold
+false alarm,E-13,first_row_over_threshold,1415,first of them
+false alarm,E-13,last_row_over_threshold,1583,last of them
+false alarm,E-13,rows_below_threshold_between,110,rows between the first and the last of them that do not reach the threshold
+false alarm,E-13,error_buffer,100,rows telemanom adds on each side of every row over the threshold
+false alarm,E-13,smoothed_peak,0.1495693004986,highest smoothed score in the alarm
+false alarm,E-13,smoothed_peak_row,1449,its row
+false alarm,E-13,dynamic_threshold,0.1252496714002858,dynamic threshold at that row
+false alarm,E-13,score_median,0.04033690690994263,median LSTM score of the test file
+false alarm,E-13,jump_rows,360,scored rows where |sensor[t] - sensor[t-1]| > 0.2
+false alarm,E-13,flat_rows,7350,scored rows where |sensor[t] - sensor[t-1]| <= 0.05
+false alarm,E-13,score_mean_jump_rows,0.36600219728166444,mean LSTM score on the jump rows
+false alarm,E-13,score_mean_flat_rows,0.051238772091867564,mean LSTM score on the flat rows
+false alarm,E-13,smoothed_peak_event_5309_5410,0.09193731051944745,highest smoothed score in this labelled event
+false alarm,E-13,smoothed_peak_event_5600_5640,0.11286588155568564,highest smoothed score in this labelled event
+false alarm,E-13,smoothed_peak_event_6449_6569,0.17860481692258917,highest smoothed score in this labelled event
+false alarm,E-13,big_errors,94,scores over the static threshold in the test file
+false alarm,E-13,big_errors_on_jump,61,"of these, on a jump row"
+false alarm,E-13,big_errors_just_before,29,"of these, 1 to 3 rows before a jump row and not on one"
+false alarm,E-13,big_errors_elsewhere,4,"of these, anywhere else"
+false alarm,E-13,big_errors_in_alarm,5,scores over the static threshold in the alarm
+false alarm,E-13,big_errors_in_alarm_on_jump,0,"of these, on a jump row"
+false alarm,E-13,big_errors_in_alarm_just_before,5,"of these, 1 to 3 rows before a jump row and not on one"
+false alarm,E-13,big_errors_in_alarm_elsewhere,0,"of these, anywhere else"
+false alarm,E-13,without_near_jumps_rows,89,"alarm rows on a jump or up to 3 rows before one, set to the median score"
+false alarm,E-13,without_near_jumps_smoothed_peak,0.09266823427711074,highest smoothed score in the alarm's rows after that
+false alarm,E-13,without_near_jumps_alarms,0,alarms that still touch these rows after that
+false alarm,E-13,without_big_errors_rows,5,"alarm rows over the static threshold, set to the median score"
+false alarm,E-13,without_big_errors_smoothed_peak,0.12712904789166496,highest smoothed score in the alarm's rows after that
+false alarm,E-13,without_big_errors_alarms,1,alarms that still touch these rows after that
+flood,D-5,train_rows,2561,rows in the training file
+flood,D-5,static_threshold,0.010174224376678467,99th percentile of the validation scores
+flood,D-5,train_sensor_min,0.9990000128746033,lowest training sensor value
+flood,D-5,train_sensor_max,1.0,highest training sensor value
+flood,D-5,normal_rows_under_alarm,7327,scored rows outside the event under alarm
+flood,D-5,alarm_pct,100.0,percent of scored rows under alarm
+flood,D-5,event_f1,1.0,event-level F1 of this channel alone
+flood,D-5,row_precision,0.0069124423963133645,row-level precision of this channel
+flood,D-5,row_f1,0.013729977116704805,row-level F1 of this channel
+flood,D-5,sensor_mean_normal,-0.99782174925728,mean test sensor outside the event
+flood,D-5,score_mean_normal,1.6503605441782245,mean LSTM score outside the event
+flood,D-5,score_min,0.1773744821548462,lowest LSTM score of the test file
+flood,D-5,score_min_row,4817,its row
+flood,D-5,event_rows,51,rows in the labelled event
+flood,D-5,rows_with_sensor_over_0,4,scored rows where the sensor is above 0
+flood,D-5,first_row_with_sensor_over_0,4814,first of them
+flood,D-5,last_row_with_sensor_over_0,4817,last of them

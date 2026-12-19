@@ -59,6 +59,7 @@ from src.baselines import (
     NUMERIC_FIELDS,
     PER_CHANNEL_FIELDS,
     SUMMARY_FIELDS,
+    ChannelRows,
     ChannelScores,
     last_value_scores,
     load_channel_rows,
@@ -702,6 +703,51 @@ def load_saved_scores(cfg: dict, method: str, chan: str) -> dict:
         return {k: z[k] for k in z.files}
 
 
+def last_value_comparison(cfg: dict, rows_by_chan: dict[str, ChannelRows]) -> list[dict]:
+    """Validation MSE of the LSTM and the CNN next to the last-value forecast, from saved scores."""
+    out = []
+    for chan, rows in rows_by_chan.items():
+        lv = load_saved_scores(cfg, "last_value", chan)["val_scores"]
+        mse = {m: float(np.mean(np.square(load_saved_scores(cfg, m, chan)["val_scores"]))) for m in ("lstm", "cnn")}
+        lv_mse = float(np.mean(np.square(lv)))
+        out.append({
+            "chan": chan,
+            "sensor_constant_in_training": rows.sensor_constant,
+            "val_rows": f"{rows.val_first_row}-{rows.val_first_row + len(lv) - 1}",
+            "n_val": len(lv),
+            "lstm_val_mse": mse["lstm"],
+            "last_value_val_mse": lv_mse,
+            "lstm_beats_last_value": mse["lstm"] < lv_mse,
+            "lstm_over_last_value": mse["lstm"] / lv_mse if lv_mse > 0 else math.nan,
+            "cnn_val_mse": mse["cnn"],
+            "cnn_beats_last_value": mse["cnn"] < lv_mse,
+        })
+    return out
+
+
+def training_summary(cfg: dict, data_by_chan: dict[str, ChannelData],
+                     checkpoints: dict[tuple[str, str], dict]) -> list[dict]:
+    """One row per trained model: windows, best epoch, validation MSE, time."""
+    out = []
+    for name in MODELS:
+        for chan, data in data_by_chan.items():
+            ckpt = checkpoints[(name, chan)]
+            saved_val = load_saved_scores(cfg, name, chan)["val_scores"]
+            if not math.isclose(float(np.mean(np.square(saved_val))), ckpt["best_val_loss"],
+                                rel_tol=1e-5, abs_tol=1e-12):
+                raise ValueError(f"{name} {chan}: saved validation scores do not match the checkpoint")
+            out.append({
+                "model": name, "chan": chan, "n_features": ckpt["n_features"],
+                "n_parameters": ckpt["n_parameters"], "n_train_windows": len(data.train_targets),
+                "n_val_windows": len(data.val_targets), "best_epoch": ckpt["best_epoch"],
+                "epochs_run": ckpt["epochs_run"],
+                "stopped_early": ckpt["epochs_run"] < cfg["deep"]["max_epochs"],
+                "best_val_mse": ckpt["best_val_loss"],
+                "train_seconds": round(ckpt["train_seconds"], 1), "device": ckpt["device"],
+            })
+    return out
+
+
 def build_report(cfg: dict) -> dict:
     """Score every method on the starter channels with the static threshold.
 
@@ -775,44 +821,8 @@ def build_report(cfg: dict) -> dict:
                               [r for r in phase4_per_channel if r["method"] == method],
                               ["method", "chan"], count_fields, "per-channel")
 
-    comparison = []
-    for chan in channels:
-        rows = rows_by_chan[chan]
-        lv = load_saved_scores(cfg, "last_value", chan)["val_scores"]
-        mse = {m: float(np.mean(np.square(load_saved_scores(cfg, m, chan)["val_scores"]))) for m in ("lstm", "cnn")}
-        lv_mse = float(np.mean(np.square(lv)))
-        comparison.append({
-            "chan": chan,
-            "sensor_constant_in_training": rows.sensor_constant,
-            "val_rows": f"{rows.val_first_row}-{rows.val_first_row + len(lv) - 1}",
-            "n_val": len(lv),
-            "lstm_val_mse": mse["lstm"],
-            "last_value_val_mse": lv_mse,
-            "lstm_beats_last_value": mse["lstm"] < lv_mse,
-            "lstm_over_last_value": mse["lstm"] / lv_mse if lv_mse > 0 else math.nan,
-            "cnn_val_mse": mse["cnn"],
-            "cnn_beats_last_value": mse["cnn"] < lv_mse,
-        })
-
-    training = []
-    for name in MODELS:
-        for chan in channels:
-            ckpt = checkpoints[(name, chan)]
-            saved_val = load_saved_scores(cfg, name, chan)["val_scores"]
-            if not math.isclose(float(np.mean(np.square(saved_val))), ckpt["best_val_loss"],
-                                rel_tol=1e-5, abs_tol=1e-12):
-                raise ValueError(f"{name} {chan}: saved validation scores do not match the checkpoint")
-            data = data_by_chan[chan]
-            training.append({
-                "model": name, "chan": chan, "n_features": ckpt["n_features"],
-                "n_parameters": ckpt["n_parameters"], "n_train_windows": len(data.train_targets),
-                "n_val_windows": len(data.val_targets), "best_epoch": ckpt["best_epoch"],
-                "epochs_run": ckpt["epochs_run"],
-                "stopped_early": ckpt["epochs_run"] < cfg["deep"]["max_epochs"],
-                "best_val_mse": ckpt["best_val_loss"],
-                "train_seconds": round(ckpt["train_seconds"], 1), "device": ckpt["device"],
-            })
-
+    comparison = last_value_comparison(cfg, rows_by_chan)
+    training = training_summary(cfg, data_by_chan, checkpoints)
     ordered = [row for method in TABLE_ORDER for row in summary[method]]
     return {"summary": ordered, "per_channel": per_channel, "comparison": comparison,
             "training": training, "detections": detections, "channels": channels}

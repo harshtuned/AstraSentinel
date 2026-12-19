@@ -36,7 +36,7 @@ Measured by changing scores and watching the threshold, on all 265 windows of th
 - **After the first window:** a batch of 70 rows gets its threshold from the 2100 rows that end with the batch. A row looks **0 to 69 rows ahead**, 34.5 on average.
 - **In the first window:** every row uses the whole window. The first row that can raise an alarm looks **1599 rows ahead** on A-4, P-1 and T-1, **1849** on D-14, and **1763** on C-1, where the window is the whole file. 1849 is also the most on any of the 81 channels. These rows are 29% of the scored rows.
 - Because of the 100-row buffer, an alarm after the first window always starts at its batch's first row, up to 69 rows before the error that caused it.
-- **Never decided:** the skipped start, and up to 69 rows before the last batch. That is 2222 of 28836 rows (7.7%).
+- **Never decided:** the skipped start, and up to 69 rows before the last batch. That is 2222 of 28836 rows (7.7%) on the five starter channels.
 - **One event of the 81 channels can never be found: C-2, rows 290 to 390.** C-2 skips no rows, but its first 250 smoothed scores are all replaced by one average. 250 equal values in a file of 1801 scores are at most 2.49 standard deviations from the mean, and the lowest threshold is 2.5. The buffer of the next score starts at row 400. Telemanom finds this event only because it skips the averaging for C-2 by name.
 - **The static threshold** comes from validation scores only, so it looks at no test row. Joining alarms up to 10 rows apart does fill in up to 9 rows afterwards.
 

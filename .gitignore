@@ -11,3 +11,10 @@ data/
 results/scores/
 # Deep-model checkpoints: large, rebuilt by the scripts
 results/checkpoints/
+# The same for the run on every channel
+results/full_run/scores/
+results/full_run/checkpoints/
+# Also part of that run's output. The report reads them and writes what it uses to results/phase7_*
+results/full_run/loss_history/
+results/full_run/status.json
+results/full_run/starter_scores_match.csv
