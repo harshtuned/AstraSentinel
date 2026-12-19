@@ -1,0 +1,114 @@
+/* Print stylesheet: clean, high-contrast scientific printout */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    font-size: 11pt;
+    line-height: 1.45;
+  }
+
+  .skip-link,
+  .nav-desktop,
+  .nav-phone,
+  .wm,
+  .results-controls,
+  .scroll-hint,
+  .gif-slot {
+    display: none !important;
+  }
+
+  .header-band,
+  .hero-band,
+  .band,
+  .site-footer {
+    padding: 14pt 0 !important;
+    background: #FFFFFF !important;
+    border-top: 0.75pt solid #999999 !important;
+  }
+
+  .header-band,
+  .hero-band {
+    border-top: 0 !important;
+  }
+
+  .hero {
+    padding: 12pt 0 !important;
+  }
+
+  .hero-title {
+    font-size: 28pt !important;
+  }
+
+  .section-title {
+    font-size: 18pt !important;
+    break-after: avoid;
+  }
+
+  figure,
+  .callout-panel,
+  .ruled-row,
+  .numbered-item,
+  tr {
+    break-inside: avoid;
+  }
+
+  .plot-frame,
+  .diagram-frame {
+    border: 0.5pt solid #BBBBBB !important;
+    overflow: visible !important;
+  }
+
+  .plot-frame img {
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .diagram-desktop {
+    display: block !important;
+    transform-origin: top left;
+  }
+
+  .diagram-phone {
+    display: none !important;
+  }
+
+  .results-table-wrap {
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  .results-table {
+    min-width: 0 !important;
+    font-size: 9.5pt !important;
+  }
+
+  .results-cards {
+    display: none !important;
+  }
+
+  .bar-fill,
+  .bar-svg,
+  .pa-cell--flag,
+  .pa-cell--event {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  a {
+    color: #000000 !important;
+    text-decoration: underline !important;
+    text-decoration-color: #666666 !important;
+  }
+
+  a[href^="https://"]::after {
+    content: " (" attr(href) ")";
+    font-family: var(--font-mono);
+    font-size: 8pt;
+    color: #444444;
+  }
+}

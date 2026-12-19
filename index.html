@@ -1,0 +1,1108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AstraSentinel — Unsupervised Anomaly Detection on NASA Spacecraft Telemetry</title>
+  <meta name="description" content="Four models, two thresholds, and a strict evaluation without point adjustment on 81 channels of NASA SMAP and MSL spacecraft telemetry.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="AstraSentinel — Spacecraft Telemetry Anomaly Detection">
+  <meta property="og:description" content="Four models, two thresholds, and a strict evaluation without point adjustment on 81 channels of NASA SMAP and MSL spacecraft telemetry.">
+  <meta property="og:url" content="https://harshtuned.github.io/AstraSentinel-site/">
+  <meta property="og:image" content="https://harshtuned.github.io/AstraSentinel-site/assets/img/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="AstraSentinel — Spacecraft Telemetry Anomaly Detection">
+  <meta name="twitter:description" content="Four models, two thresholds, and a strict evaluation without point adjustment on 81 NASA telemetry channels.">
+  <meta name="twitter:image" content="https://harshtuned.github.io/AstraSentinel-site/assets/img/og-image.png">
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/css/tokens.css">
+  <link rel="stylesheet" href="assets/css/site.css">
+  <link rel="stylesheet" href="assets/css/print.css" media="print">
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Shared SVG filter and arrowhead definitions (unique IDs used by both desktop and phone diagrams) -->
+  <svg class="svg-defs" aria-hidden="true" focusable="false">
+    <defs>
+      <filter id="rough" x="-20%" y="-20%" width="140%" height="140%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="4"></feTurbulence>
+        <feDisplacementMap in="SourceGraphic" scale="3.5"></feDisplacementMap>
+      </filter>
+      <marker id="arrow-head" orient="auto" markerWidth="5" markerHeight="5" refX="2.5" refY="2" overflow="visible">
+        <path d="M0 0 L4 2 L0 4 Z" fill="#6B685F" stroke="none"></path>
+      </marker>
+    </defs>
+  </svg>
+
+  <!-- ==================== HEADER ==================== -->
+  <div class="header-band">
+    <header class="site-header">
+      <span class="brand-desktop">AstraSentinel — project report</span>
+      <span class="brand-phone">AstraSentinel</span>
+      <nav class="nav-desktop" aria-label="Main">
+        <a href="#results">Results</a>
+        <a href="#failures">Failure cases</a>
+        <a href="#limitations">Limitations</a>
+        <a href="https://github.com/harshtuned/AstraSentinel">GitHub</a>
+      </nav>
+      <a class="nav-phone" href="#contents">Contents</a>
+    </header>
+  </div>
+
+  <main id="main">
+  <!-- ==================== HERO ==================== -->
+  <div class="hero-band">
+    <section class="hero" aria-labelledby="hero-title">
+        <img class="wm wm--hero" src="assets/img/watermark_rover.png" alt="" aria-hidden="true" width="920" height="613">
+        <div class="prose">
+          <p class="hero-kicker">UNSUPERVISED ANOMALY DETECTION · NASA SMAP &amp; MSL TELEMETRY</p>
+          <h1 class="hero-title" id="hero-title">AstraSentinel</h1>
+          <p class="hero-sub">Finding anomalies in spacecraft telemetry without labels, and scoring them so the numbers can be checked.</p>
+          <p class="hero-lead">Four detectors learn what normal looks like on <span data-num="channels_all">81</span> channels of NASA's SMAP satellite and Curiosity rover, then flag abnormal stretches of the test files. Labels are used only for scoring. My best model, an LSTM forecaster with NASA's dynamic threshold, finds <span data-num="lstm_dyn_tp">66</span> of <span data-num="events_all">104</span> labelled events with <span data-num="lstm_dyn_fp">8</span> false alarms. NASA's published result (with overlapping P-2 rows merged into one event) finds <span data-num="nasa_tp">86</span> with <span data-num="nasa_fp">13</span> false alarms and <span data-num="nasa_fn">18</span> missed. <strong>Mine is below NASA's.</strong></p>
+        </div>
+
+        <div class="byline-strip">
+          <div class="byline-item">
+            <span class="byline-label">MINE · LSTM + DYNAMIC</span>
+            <span class="byline-val">event F1 <span data-num="lstm_dyn_f1">0.742</span> · <span class="alarm-num"><span data-num="lstm_dyn_alarm_1dp">4.7%</span> under alarm</span> · row F1 <span data-num="lstm_dyn_row_f1">0.325</span></span>
+          </div>
+          <div class="byline-item">
+            <span class="byline-label">NASA TELEMANOM · PUBLISHED</span>
+            <span class="byline-val">event F1 <span data-num="nasa_f1">0.847</span> · <span class="alarm-num"><span data-num="nasa_alarm_1dp">5.4%</span> under alarm</span> · row F1 <span data-num="nasa_row_f1">0.349</span></span>
+          </div>
+          <div class="byline-item">
+            <span class="byline-label">AUTHOR</span>
+            <span class="byline-val byline-val--serif">Harsh Gautam, B.Tech AI/ML, BIT Mesra (Patna)</span>
+          </div>
+        </div>
+
+        <figure class="fig fig--hero">
+          <div class="plot-frame">
+            <img src="assets/img/thresholds_A-4.png" alt="Channel A-4: the sensor, the LSTM score with the static threshold, and the smoothed score with the dynamic threshold. During the labelled anomaly the sensor holds flat and the dynamic threshold raises one alarm." width="1320" height="616">
+          </div>
+          <figcaption class="figcap">
+            <span class="figcap-tag">Figure 1 · A-4<span class="scroll-hint"> · scroll →</span></span>
+            <span class="figcap-body">The sensor freezes at <span class="mono" data-num="a4_freeze_val">0.499</span> during the labelled anomaly (grey band). The same LSTM scores go through both thresholds: the static one raises <span data-num="a4_static_fp">41</span> false alarms along the way, the dynamic one raises a single alarm, on the event.</span>
+          </figcaption>
+        </figure>
+
+        <div class="hero-actions">
+          <a href="https://github.com/harshtuned/AstraSentinel#readme">Read the full README →</a>
+          <a href="https://github.com/harshtuned/AstraSentinel">Code on GitHub</a>
+          <a href="#about">Résumé [link]</a>
+        </div>
+      </section>
+  </div>
+
+  <!-- ==================== §1 THE PROBLEM ==================== -->
+  <section id="problem" class="band" aria-labelledby="h-problem">
+    <div class="wrap problem-layout">
+      <img class="wm wm--problem" src="assets/img/watermark_rover.png" alt="" aria-hidden="true" width="920" height="613" loading="lazy">
+
+      <div class="problem-main">
+        <p class="section-num">§1</p>
+        <h2 class="section-title" id="h-problem">The problem</h2>
+        <p class="section-lead">A spacecraft reports its health as telemetry: many sensor channels, recorded all the time. Trouble usually shows up there first. But anomalies are rare, they rarely look alike, and they are not labelled when they happen, so a detector cannot be trained on examples of failure. It has to learn what normal looks like and flag what is not.</p>
+        <p class="section-lead">That makes the evaluation the hard part. The labels that exist are few (<span data-num="events_all">104</span> events in this dataset), and common scoring choices can make a weak detector look strong. So this project asks a narrower question than "how high can the score go":</p>
+        <blockquote class="pull-quote">How good is each detector when it is measured in a way that can't be gamed?</blockquote>
+        <p class="section-lead">The answer for my own models is modest. The best one is below NASA's published result, and the simplest possible forecast comes closer to it than I expected. Both findings are reported as they are.</p>
+      </div>
+
+      <aside class="problem-aside" id="contents">
+        <nav class="toc" aria-label="Contents">
+          <p class="toc-heading">CONTENTS</p>
+          <a href="#problem"><span class="toc-num">§1</span>The problem</a>
+          <a href="#data"><span class="toc-num">§2</span>The data</a>
+          <a href="#how"><span class="toc-num">§3</span>How it works</a>
+          <a href="#evaluation"><span class="toc-num">§4</span>Evaluation done right</a>
+          <a href="#results"><span class="toc-num">§5</span>Results</a>
+          <a href="#failures"><span class="toc-num">§6</span>Failure cases</a>
+          <a href="#learned"><span class="toc-num">§7</span>What I learned</a>
+          <a href="#limitations"><span class="toc-num">§8</span>Limitations</a>
+          <a href="#reproduce"><span class="toc-num">§9</span>Reproduce it</a>
+          <a href="#about"><span class="toc-num">§10</span>About me and contact</a>
+        </nav>
+        <p class="aside-note">Every number on this page comes from the repo's result files and can be regenerated with the commands in <a href="#reproduce">§9</a>.</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ==================== §2 THE DATA ==================== -->
+  <section id="data" class="band" aria-labelledby="h-data">
+    <div class="wrap" style="position: relative">
+      <img class="wm wm--data" src="assets/img/watermark_satellite.png" alt="" aria-hidden="true" width="1100" height="619" loading="lazy">
+
+      <div class="prose">
+        <p class="section-num">§2</p>
+        <h2 class="section-title" id="h-data">The data</h2>
+        <p class="section-lead">Telemetry from two NASA spacecraft, the SMAP satellite and the Mars rover Curiosity (MSL). NASA's Jet Propulsion Laboratory released it together with the <a href="https://github.com/khundman/telemanom">telemanom</a> code and the paper by <a href="https://arxiv.org/abs/1802.04431">Hundman et al. (KDD 2018)</a>. It is public, so every number here can be checked against the same files.</p>
+      </div>
+
+      <div class="two-col">
+        <div class="col-half">
+          <div class="table-scroll">
+            <table class="data-table data-table--counts">
+              <thead>
+                <tr>
+                  <th scope="col" style="width: 58%; text-align: left">What</th>
+                  <th scope="col" style="width: 42%; text-align: right">Count</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Labelled channels</th>
+                  <td class="num"><span data-num="channels_all">81</span> <span class="label-text">(<span data-num="channels_smap">54</span> SMAP, <span data-num="channels_msl">27</span> MSL)</span></td>
+                </tr>
+                <tr>
+                  <th scope="row">Labelled anomaly events</th>
+                  <td class="num" data-num="events_all">104</td>
+                </tr>
+                <tr>
+                  <th scope="row">… point anomalies</th>
+                  <td class="num" data-num="events_point">61</td>
+                </tr>
+                <tr>
+                  <th scope="row">… contextual anomalies</th>
+                  <td class="num" data-num="events_contextual">43</td>
+                </tr>
+                <tr>
+                  <th scope="row">Test rows scored</th>
+                  <td class="num" data-num="rows_scored_all">489,305</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="table-caption"><span class="mono" style="font-size: 13px; color: var(--label)">Table 1</span> &nbsp;All counts are after the two fixes on the right. Labels: <span class="mono" style="font-size: 14px">labeled_anomalies.csv</span> from NASA's release.</p>
+        </div>
+
+        <div class="col-half">
+          <h3 class="subhead">What one channel looks like</h3>
+          <ul class="plain-list">
+            <li>One training file and one test file.</li>
+            <li>Column 0 is a sensor. The other columns are command flags, 0 or 1. Flags are inputs only; anomalies are looked for in the sensor.</li>
+            <li>Flags that never change in the training rows are dropped: a model can't learn what they mean.</li>
+            <li><span class="mono" style="font-size: 15px">P-2</span> has two label rows that overlap. They are merged into one event.</li>
+            <li><span class="mono" style="font-size: 15px">T-10</span> has data but no labels, so it is skipped.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout-panel">
+        <div>
+          <p class="callout-kicker">KNOWN PROBLEM</p>
+          <h3 class="subhead" style="margin-top: 8px">The scaling leak</h3>
+          <p>NASA scaled each sensor before the release and says it used the minimum and maximum of the <em>test</em> file. So the data already holds a little knowledge about the test file, and nobody can undo that. A sensor scaled this way runs from -1 to 1 in its test file.</p>
+        </div>
+        <div>
+          <p><strong><span data-num="other_scaling_count">11</span> MSL channels don't fit that pattern</strong> and must have been scaled another way:</p>
+          <p class="chan-list" data-num="other_scaling_list">D-15 · F-4 · F-5 · F-8 · M-1 · M-2 · M-3 · M-4 · M-5 · M-6 · T-8</p>
+          <p>Nothing is rescaled or dropped. The results in <a href="#results">§5</a> are shown with and without them (<span data-num="channels_70">70</span> channels, <span data-num="events_70">92</span> events), and leaving them out changes no model's place in the order.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== §3 HOW IT WORKS ==================== -->
+  <section id="how" class="band" aria-labelledby="h-how">
+    <div class="wrap">
+      <div class="prose">
+        <p class="section-num">§3</p>
+        <h2 class="section-title" id="h-how">How it works</h2>
+        <p class="section-lead">One model per channel, one setting for all channels. Each model learns what normal telemetry looks like from a channel's training file, then scores every row of its test file. A threshold turns the scores into alarms. Labels enter only at the last step: never for training, never for choosing a threshold.</p>
+      </div>
+
+      <figure class="fig">
+        <!-- Desktop horizontal diagram -->
+        <div class="diagram-desktop">
+          <div class="diagram-frame">
+            <div class="sketch-desktop">
+              <svg class="sketch-arrows" viewBox="0 0 1072 656" role="img" aria-label="Pipeline flow: Training file splits into Fit and Validation; Fit trains four models plus two checks; Models score the Test file; Validation sets the Static threshold while test scores also feed the Dynamic threshold; both produce Alarms; Alarms and Labels enter event-level and row-level Scores.">
+                <path d="M 176 40 L 219 40" marker-end="url(#arrow-head)"></path>
+                <path d="M 88 80 L 88 184 L 219 184" marker-end="url(#arrow-head)"></path>
+                <path d="M 400 40 L 443 40" marker-end="url(#arrow-head)"></path>
+                <path d="M 536 80 L 536 283" marker-end="url(#arrow-head)"></path>
+                <path d="M 176 328 L 443 328" marker-end="url(#arrow-head)"></path>
+                <path d="M 400 184 L 667 184" marker-end="url(#arrow-head)"></path>
+                <path d="M 624 328 L 760 328 L 760 229" marker-end="url(#arrow-head)"></path>
+                <path d="M 760 328 L 760 427" marker-end="url(#arrow-head)"></path>
+                <path d="M 848 184 L 984 184 L 984 283" marker-end="url(#arrow-head)"></path>
+                <path d="M 848 472 L 955 472 L 955 373" marker-end="url(#arrow-head)"></path>
+                <path d="M 1013 368 L 1013 571" marker-end="url(#arrow-head)"></path>
+                <path d="M 848 616 L 891 616" marker-end="url(#arrow-head)"></path>
+              </svg>
+              <div class="sketch-box d-train"><span><strong>Training file</strong><br>one channel</span></div>
+              <div class="sketch-box d-fit"><span><strong>Fit</strong><br>first <span data-num="cfg_fit_pct">80%</span>, by time</span></div>
+              <div class="sketch-box sketch-box--small d-models"><span><strong>4 models + 2 checks</strong><br>IForest · PCA · LSTM · CNN</span></div>
+              <div class="sketch-box d-val"><span><strong>Validation</strong><br>last <span data-num="cfg_val_pct">20%</span></span></div>
+              <div class="sketch-box d-test"><span><strong>Test file</strong><br>same channel</span></div>
+              <div class="sketch-box d-score"><span><strong>Anomaly score</strong><br>for every test row</span></div>
+              <div class="sketch-box d-static"><span><strong>Static threshold</strong><br><span data-num="cfg_static_pct">99th</span> pct. of validation</span></div>
+              <div class="sketch-box d-dynamic"><span><strong>Dynamic threshold</strong><br>port of telemanom</span></div>
+              <div class="sketch-box sketch-box--alarm d-alarms"><span><strong>Alarms</strong></span></div>
+              <div class="sketch-box sketch-box--labels d-labels"><span><strong>Labels</strong><br>used only here</span></div>
+              <div class="sketch-box d-eval"><span><strong>Scores</strong><br>event level + row level</span></div>
+              <div class="sketch-note">validation<br>scores</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phone vertical diagram -->
+        <div class="diagram-phone">
+          <div class="sketch-phone">
+            <svg class="sketch-arrows" viewBox="0 0 342 776" preserveAspectRatio="none" role="img" aria-label="Vertical pipeline diagram: Training file splits 80/20 by time to train 4 models plus 2 sanity checks; Test file is scored per row; Static and Dynamic thresholds raise Alarms; Alarms and Labels enter event and row-level Scores.">
+              <path d="M 171 64 L 171 107" marker-end="url(#arrow-head)"></path>
+              <path d="M 171 184 L 171 227" marker-end="url(#arrow-head)"></path>
+              <path d="M 267 304 L 267 347" marker-end="url(#arrow-head)"></path>
+              <path d="M 150 384 L 187 384" marker-end="url(#arrow-head)"></path>
+              <path d="M 267 416 L 267 448 L 75 448 L 75 475" marker-end="url(#arrow-head)"></path>
+              <path d="M 267 448 L 267 475" marker-end="url(#arrow-head)"></path>
+              <path d="M 75 552 L 75 576 L 267 576 L 267 552"></path>
+              <path d="M 171 576 L 171 595" marker-end="url(#arrow-head)"></path>
+              <path d="M 267 664 L 267 707" marker-end="url(#arrow-head)"></path>
+              <path d="M 150 744 L 187 744" marker-end="url(#arrow-head)"></path>
+            </svg>
+            <div class="sketch-box p-train"><span><strong>Training file</strong>, one channel</span></div>
+            <div class="sketch-box p-split"><span><strong>Split by time</strong><br>first <span data-num="cfg_fit_pct">80%</span> fit · last <span data-num="cfg_val_pct">20%</span> validation</span></div>
+            <div class="sketch-box p-models"><span><strong>4 models + 2 sanity checks</strong><br>IForest · PCA · LSTM · CNN</span></div>
+            <div class="sketch-box p-test"><span><strong>Test file</strong><br>same channel</span></div>
+            <div class="sketch-box p-score"><span><strong>Score</strong><br>every test row</span></div>
+            <div class="sketch-box p-static"><span><strong>Static</strong><br><span data-num="cfg_static_pct">99th</span> pct. of validation</span></div>
+            <div class="sketch-box p-dynamic"><span><strong>Dynamic</strong><br>telemanom port</span></div>
+            <div class="sketch-box sketch-box--alarm p-alarms"><span><strong>Alarms</strong></span></div>
+            <div class="sketch-box sketch-box--labels p-labels"><span><strong>Labels</strong><br>used only here</span></div>
+            <div class="sketch-box p-eval"><span><strong>Scores</strong><br>event + row level</span></div>
+          </div>
+        </div>
+
+        <figcaption class="figcap">
+          <span class="figcap-tag">Figure 2<span class="scroll-hint scroll-hint--desktop-diagram"> · scroll →</span></span>
+          <span class="figcap-body">The pipeline for one channel, run the same way on all <span data-num="channels_all">81</span>. Orange: alarms. Grey: labels, which reach only the scoring step. One exception, listed in <a href="#decisions">§7</a> and <a href="#limitations">§8</a>: a rule for short files was corrected after a labelled event drew attention to it.</span>
+        </figcaption>
+      </figure>
+
+      <div class="method-grid">
+        <div class="method-table-col">
+          <h3 class="subhead" style="font-size: 24px">Four detectors, two sanity checks</h3>
+          <div class="table-scroll models-desktop-table" style="margin-top: 16px">
+            <table class="data-table data-table--models">
+              <thead>
+                <tr>
+                  <th scope="col" style="width: 30%; text-align: left">Model</th>
+                  <th scope="col" style="width: 28%; text-align: left">Sees</th>
+                  <th scope="col" style="width: 42%; text-align: left">Score of a row</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Isolation Forest</th>
+                  <td>the row itself</td>
+                  <td>scikit-learn's anomaly score</td>
+                </tr>
+                <tr>
+                  <th scope="row">PCA</th>
+                  <td>the row itself</td>
+                  <td>squared error after keeping <span data-num="cfg_pca_var">95%</span> of the variance</td>
+                </tr>
+                <tr>
+                  <th scope="row">LSTM forecaster</th>
+                  <td>the <span data-num="cfg_window">250</span> rows before it</td>
+                  <td>distance between forecast and sensor</td>
+                </tr>
+                <tr>
+                  <th scope="row">1D-CNN autoencoder</th>
+                  <td><span data-num="cfg_window">250</span> rows, ending with it</td>
+                  <td>error at the last row, after squeezing the window into <span data-num="cfg_cnn_bottleneck">32</span> numbers</td>
+                </tr>
+                <tr>
+                  <th scope="row">Last value <span class="row-note">(sanity)</span></th>
+                  <td>the row before it</td>
+                  <td>distance between "next = this one" and the sensor</td>
+                </tr>
+                <tr>
+                  <th scope="row">Random <span class="row-note">(sanity)</span></th>
+                  <td>nothing</td>
+                  <td>random numbers, <span data-num="cfg_random_seeds">20</span> seeds</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="models-phone-list">
+            <div class="model-card">
+              <span class="model-card-name">Isolation Forest</span>
+              <span class="model-card-desc">Sees the row itself. Scores: scikit-learn's anomaly score.</span>
+            </div>
+            <div class="model-card">
+              <span class="model-card-name">PCA</span>
+              <span class="model-card-desc">Sees the row itself. Scores: squared error after keeping <span data-num="cfg_pca_var">95%</span> of the variance.</span>
+            </div>
+            <div class="model-card">
+              <span class="model-card-name">LSTM forecaster</span>
+              <span class="model-card-desc">Sees the <span data-num="cfg_window">250</span> rows before it. Scores: distance between forecast and sensor.</span>
+            </div>
+            <div class="model-card">
+              <span class="model-card-name">1D-CNN autoencoder</span>
+              <span class="model-card-desc">Sees <span data-num="cfg_window">250</span> rows, ending with it. Scores: error at the last row, after squeezing the window into <span data-num="cfg_cnn_bottleneck">32</span> numbers.</span>
+            </div>
+            <div class="model-card">
+              <span class="model-card-name">Last value (sanity)</span>
+              <span class="model-card-desc">Sees the row before it. Scores: distance between "next = this one" and the sensor.</span>
+            </div>
+            <div class="model-card">
+              <span class="model-card-name">Random (sanity)</span>
+              <span class="model-card-desc">Sees nothing. Scores: random numbers, <span data-num="cfg_random_seeds">20</span> seeds.</span>
+            </div>
+          </div>
+
+          <p class="table-caption">The sanity checks go through exactly the same steps. If a model can't beat "the next value equals this one", it hasn't learned much.</p>
+        </div>
+
+        <div class="method-side">
+          <div>
+            <h3>Split by time</h3>
+            <p>First <span data-num="cfg_fit_pct">80%</span> of the training targets for fitting, last <span data-num="cfg_val_pct">20%</span> for validation. The first score belongs to row <span data-num="cfg_window">250</span>, and every detector is scored from that row on.</p>
+          </div>
+          <div>
+            <h3>Two thresholds, used on every model</h3>
+            <p><strong>Static:</strong> the <span data-num="cfg_static_pct">99th</span> percentile of the validation scores; alarms at most <span data-num="cfg_join_gap">10</span> rows apart are joined. <strong>Dynamic:</strong> a port of NASA's telemanom method with its own settings. Fed NASA's own predictions across all <span data-num="nasa_check_rows">82</span> published label rows, the port returns every published alarm list exactly (<span data-num="nasa_port_tp">87</span> found, <span data-num="nasa_port_fp">13</span> false alarms, <span data-num="nasa_port_fn">18</span> missed; with telemanom's 2018 pruning bug switched on, it matches NASA's log at <span data-num="nasa_log_tp">84</span>/<span data-num="nasa_log_fp">11</span>/<span data-num="nasa_log_fn">21</span>).</p>
+          </div>
+          <div class="gpu-stamp">
+            <span data-num="gpu_n_models">162</span> models · about <span data-num="gpu_train_min">15</span> minutes of training on one T4<br>
+            <span data-num="gpu_name">Tesla T4</span> on Kaggle · PyTorch <span data-num="gpu_torch">2.11.0</span><br>
+            commit <span data-num="gpu_commit">f4de7e6</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== §4 EVALUATION DONE RIGHT ==================== -->
+  <section id="evaluation" class="band" aria-labelledby="h-eval">
+    <div class="wrap">
+      <div class="prose">
+        <p class="section-num">§4</p>
+        <h2 class="section-title" id="h-eval">Evaluation done right</h2>
+        <p class="section-lead">Two scoring choices decide whether a number means anything. Both are made the strict way here, even where the lenient way would flatter my models.</p>
+      </div>
+
+      <dl class="def-list">
+        <div class="def-row">
+          <dt>Event level</dt>
+          <dd>A labelled event is found if at least one alarm touches it. An alarm that touches no event is a false alarm. Counts are summed over all channels before F1 is computed.</dd>
+        </div>
+        <div class="def-row">
+          <dt>Row level</dt>
+          <dd>Every row counts once: is it labelled, and is it under alarm?</dd>
+        </div>
+        <div class="def-row">
+          <dt>Rows under alarm</dt>
+          <dd>The share of scored rows a detector kept under alarm. It stands beside every event-level score on this site.</dd>
+        </div>
+        <div class="def-row">
+          <dt>Chance percentile</dt>
+          <dd>The same alarms are slid along the channels <span data-num="cfg_chance_shifts">1,000</span> times by random distances. The percentile says how many percent of those moves score a lower row F1. About 50 means luck.</dd>
+        </div>
+      </dl>
+
+      <div class="eval-split">
+        <div class="eval-copy">
+          <p class="section-num" style="margin-bottom: 0">§4.1</p>
+          <h3>One giant alarm fools event-level scoring</h3>
+          <p>On channel <span class="mono" style="font-size: 16px">D-5</span>, the LSTM with the static threshold raises one alarm over the whole scored file. It touches the only event and is no false alarm, so event F1 is a perfect <span class="mono" style="font-size: 16px" data-num="d5_event_f1">1.00</span>, with <span class="mono alarm-num" style="font-size: 16px" data-num="d5_alarm_pct_0dp">100%</span> of rows under alarm. Row F1 is <span class="mono" style="font-size: 16px" data-num="d5_row_f1">0.014</span>.</p>
+          <p>That is why every event F1 on this site appears next to both the share of rows under alarm and row F1. For the static threshold, flagged rows at most <span data-num="cfg_join_gap">10</span> rows apart are joined with no padding — that gap was chosen with random scores before any model was run.</p>
+        </div>
+        <figure class="eval-fig">
+          <div class="plot-frame plot-frame--scroll plot-frame--d5">
+            <img src="assets/img/d5_detail.png" alt="Channel D-5: the sensor sits near -1 with one spike at the labelled event; the LSTM score stays far above the static threshold, so a single alarm covers the whole file." width="1504" height="319" loading="lazy">
+          </div>
+          <figcaption class="figcap figcap--stacked">
+            <span class="figcap-tag">Figure 3 · D-5<span class="scroll-hint"> · scroll →</span></span> &nbsp;Detail of Figure 6. The orange bar is one alarm across every row; the grey line is the event.
+          </figcaption>
+        </figure>
+      </div>
+
+      <div class="eval-split">
+        <div class="eval-copy">
+          <p class="section-num" style="margin-bottom: 0">§4.2</p>
+          <h3>No point adjustment</h3>
+          <p>Many papers count every row of an event as detected once a single row of it is flagged. <a href="https://arxiv.org/abs/2109.05257">Kim et al. (AAAI 2022)</a> show that this makes even random scores look excellent. It is not used here, so these numbers can't be compared with papers that use it.</p>
+        </div>
+        <figure class="eval-fig pa-box">
+          <p class="callout-kicker">ILLUSTRATION, NOT DATA · 16 ROWS, ONE EVENT OF 10</p>
+          <div class="pa-strip-group">
+            <span class="pa-strip-label">What the detector flagged: 1 row</span>
+            <div class="pa-strip" role="img" aria-label="16 rows: 4 normal rows, 10 labelled event rows with only 1 row flagged in orange, and 2 normal rows.">
+              <div class="pa-cell"></div><div class="pa-cell"></div><div class="pa-cell"></div><div class="pa-cell"></div>
+              <div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div><div class="pa-cell pa-cell--event"></div>
+              <div class="pa-cell"></div><div class="pa-cell"></div>
+            </div>
+          </div>
+          <div class="pa-strip-group">
+            <span class="pa-strip-label">What point adjustment counts: all 10</span>
+            <div class="pa-strip" role="img" aria-label="16 rows: 4 normal rows, all 10 labelled event rows turned orange by point adjustment, and 2 normal rows.">
+              <div class="pa-cell"></div><div class="pa-cell"></div><div class="pa-cell"></div><div class="pa-cell"></div>
+              <div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div><div class="pa-cell pa-cell--flag"></div>
+              <div class="pa-cell"></div><div class="pa-cell"></div>
+            </div>
+          </div>
+          <div class="pa-legend">
+            <span class="pa-legend-item"><span class="pa-swatch pa-swatch--flag"></span>flagged</span>
+            <span class="pa-legend-item"><span class="pa-swatch pa-swatch--event"></span>labelled event</span>
+          </div>
+          <figcaption class="figcap figcap--stacked" style="margin-top: 0">
+            <span class="figcap-tag">Figure 4</span> &nbsp;Row-level scores on this site use the top strip, never the bottom one.
+          </figcaption>
+        </figure>
+      </div>
+
+      <p class="eval-foot"><strong style="color: var(--ink)">Checked against NASA.</strong> The scoring code gives the same counts as NASA's own for every row of their published results.</p>
+    </div>
+  </section>
+
+  <!-- ==================== §5 RESULTS ==================== -->
+  <section id="results" class="band" aria-labelledby="h-results">
+    <div class="wrap">
+      <div class="results-head">
+        <div class="results-intro">
+          <p class="section-num">§5</p>
+          <h2 class="section-title" id="h-results">Results</h2>
+          <p class="section-lead">All <span data-num="channels_all">81</span> channels, <span data-num="events_all">104</span> labelled events, <span data-num="rows_scored_all">489,305</span> scored test rows — and also shown without the <span data-num="other_scaling_count">11</span> differently scaled MSL channels (<span data-num="channels_70">70</span> channels, <span data-num="events_70">92</span> events). Event F1 never appears alone: next to it are the share of rows under alarm and row F1.</p>
+        </div>
+        <aside class="results-aside">
+          <p><span class="mono">D-5</span>, LSTM with the static threshold: event F1 <span class="mono" data-num="d5_event_f1">1.00</span> with <span class="mono alarm-num" data-num="d5_alarm_pct_0dp">100%</span> of rows under alarm. Row F1 <span class="mono" data-num="d5_row_f1">0.014</span>.</p>
+        </aside>
+      </div>
+
+      <div class="results-controls">
+        <div class="group-switch" role="group" aria-label="Channel set">
+          <button type="button" class="group-btn" data-group="81" aria-pressed="true">All <span data-num="channels_all">81</span> channels</button>
+          <button type="button" class="group-btn" data-group="70" aria-pressed="false"><span data-num="channels_70">70</span> channels · <span class="nowrap">[-1, 1]</span> scaled</button>
+        </div>
+        <p class="group-meta" id="results-group-meta">All <span data-num="channels_all">81</span> labelled channels · <span data-num="events_all">104</span> events · <span data-num="rows_scored_all">489,305</span> scored rows</p>
+      </div>
+
+      <!-- Desktop 7-row table (default: 81 channels; switches cleanly to 70 channels) -->
+      <div class="results-table-wrap">
+        <table class="results-table">
+          <thead>
+            <tr>
+              <th scope="col" style="width: 30%; text-align: left">Detector, threshold</th>
+              <th scope="col" style="width: 10%; text-align: right">Event F1</th>
+              <th scope="col" style="width: 22%; text-align: left"><span class="sr-only">Event F1 bar</span></th>
+              <th scope="col" style="width: 14%; text-align: right">Rows under alarm</th>
+              <th scope="col" style="width: 14%; text-align: left"><span class="sr-only">Rows under alarm bar</span></th>
+              <th scope="col" style="width: 10%; text-align: right">Row F1</th>
+            </tr>
+          </thead>
+          <tbody id="results-summary-body">
+            <tr class="row-ref" data-slug="nasa">
+              <th scope="row">NASA telemanom, published <span class="row-note">(reference)</span></th>
+              <td style="text-align: right" data-col="f1-val" data-num="nasa_f1">0.847</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="nasa_f1_pct" style="width: 84.73%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="nasa_alarm_1dp">5.4%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="nasa_alarm_bar_pct" style="width: 26.91%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="nasa_row_f1">0.349</td>
+            </tr>
+            <tr class="row-best" data-slug="lstm_dyn">
+              <th scope="row">LSTM forecaster, dynamic <span class="row-note">(mine, best)</span></th>
+              <td style="text-align: right" data-col="f1-val" data-num="lstm_dyn_f1">0.742</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="lstm_dyn_f1_pct" style="width: 74.16%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="lstm_dyn_alarm_1dp">4.7%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="lstm_dyn_alarm_bar_pct" style="width: 23.49%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="lstm_dyn_row_f1">0.325</td>
+            </tr>
+            <tr data-slug="cnn_dyn">
+              <th scope="row">1D-CNN autoencoder, dynamic</th>
+              <td style="text-align: right" data-col="f1-val" data-num="cnn_dyn_f1">0.627</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="cnn_dyn_f1_pct" style="width: 62.69%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="cnn_dyn_alarm_1dp">5.7%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="cnn_dyn_alarm_bar_pct" style="width: 28.3%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="cnn_dyn_row_f1">0.304</td>
+            </tr>
+            <tr data-slug="lv_dyn">
+              <th scope="row">Last value (sanity), dynamic</th>
+              <td style="text-align: right" data-col="f1-val" data-num="lv_dyn_f1">0.584</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="lv_dyn_f1_pct" style="width: 58.44%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="lv_dyn_alarm_1dp">2.5%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="lv_dyn_alarm_bar_pct" style="width: 12.33%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="lv_dyn_row_f1">0.161</td>
+            </tr>
+            <tr data-slug="pca_dyn">
+              <th scope="row">PCA, dynamic</th>
+              <td style="text-align: right" data-col="f1-val" data-num="pca_dyn_f1">0.365</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="pca_dyn_f1_pct" style="width: 36.48%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="pca_dyn_alarm_1dp">9.7%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="pca_dyn_alarm_bar_pct" style="width: 48.65%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="pca_dyn_row_f1">0.260</td>
+            </tr>
+            <tr data-slug="if_st">
+              <th scope="row">Isolation Forest, static</th>
+              <td style="text-align: right" data-col="f1-val" data-num="if_st_f1">0.065</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill" data-bar="if_st_f1_pct" style="width: 6.55%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="if_st_alarm_1dp">3.4%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="if_st_alarm_bar_pct" style="width: 17.11%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="if_st_row_f1">0.068</td>
+            </tr>
+            <tr class="row-muted" data-slug="rnd_st">
+              <th scope="row">Random scores, static <span class="row-note">(mean of <span data-num="cfg_random_seeds">20</span> seeds)</span></th>
+              <td style="text-align: right" data-col="f1-val" data-num="rnd_st_f1">0.032</td>
+              <td data-col="f1-bar"><div class="bar-track"><div class="bar-fill bar-fill--muted" data-bar="rnd_st_f1_pct" style="width: 3.2%"></div></div></td>
+              <td style="text-align: right" class="alarm-num" data-col="alarm-val" data-num="rnd_st_alarm_1dp">2.4%</td>
+              <td data-col="alarm-bar"><div class="bar-track"><div class="bar-fill bar-fill--alarm" data-bar="rnd_st_alarm_bar_pct" style="width: 12.07%"></div></div></td>
+              <td style="text-align: right" data-col="row-f1-val" data-num="rnd_st_row_f1">0.054</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Phone stacked card list (shown <= 720px) -->
+      <div class="results-cards" id="results-cards">
+        <div class="results-card results-card--ref" data-slug="nasa">
+          <span class="results-card-name">NASA telemanom, published <span class="row-note">(reference)</span></span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="nasa_f1">0.847</span> · <span class="alarm-num" data-col="alarm-val" data-num="nasa_alarm_1dp">5.4%</span> · row <span data-col="row-f1-val" data-num="nasa_row_f1">0.349</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="nasa_f1_pct" style="width: 84.73%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="nasa_alarm_bar_pct" style="width: 26.91%"></div></div>
+          </div>
+        </div>
+        <div class="results-card results-card--best" data-slug="lstm_dyn">
+          <span class="results-card-name">LSTM forecaster, dynamic <span class="row-note">(mine, best)</span></span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="lstm_dyn_f1">0.742</span> · <span class="alarm-num" data-col="alarm-val" data-num="lstm_dyn_alarm_1dp">4.7%</span> · row <span data-col="row-f1-val" data-num="lstm_dyn_row_f1">0.325</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="lstm_dyn_f1_pct" style="width: 74.16%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="lstm_dyn_alarm_bar_pct" style="width: 23.49%"></div></div>
+          </div>
+        </div>
+        <div class="results-card" data-slug="cnn_dyn">
+          <span class="results-card-name">1D-CNN autoencoder, dynamic</span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="cnn_dyn_f1">0.627</span> · <span class="alarm-num" data-col="alarm-val" data-num="cnn_dyn_alarm_1dp">5.7%</span> · row <span data-col="row-f1-val" data-num="cnn_dyn_row_f1">0.304</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="cnn_dyn_f1_pct" style="width: 62.69%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="cnn_dyn_alarm_bar_pct" style="width: 28.3%"></div></div>
+          </div>
+        </div>
+        <div class="results-card" data-slug="lv_dyn">
+          <span class="results-card-name">Last value (sanity), dynamic</span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="lv_dyn_f1">0.584</span> · <span class="alarm-num" data-col="alarm-val" data-num="lv_dyn_alarm_1dp">2.5%</span> · row <span data-col="row-f1-val" data-num="lv_dyn_row_f1">0.161</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="lv_dyn_f1_pct" style="width: 58.44%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="lv_dyn_alarm_bar_pct" style="width: 12.33%"></div></div>
+          </div>
+        </div>
+        <div class="results-card" data-slug="pca_dyn">
+          <span class="results-card-name">PCA, dynamic</span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="pca_dyn_f1">0.365</span> · <span class="alarm-num" data-col="alarm-val" data-num="pca_dyn_alarm_1dp">9.7%</span> · row <span data-col="row-f1-val" data-num="pca_dyn_row_f1">0.260</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="pca_dyn_f1_pct" style="width: 36.48%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="pca_dyn_alarm_bar_pct" style="width: 48.65%"></div></div>
+          </div>
+        </div>
+        <div class="results-card" data-slug="if_st">
+          <span class="results-card-name">Isolation Forest, static</span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="if_st_f1">0.065</span> · <span class="alarm-num" data-col="alarm-val" data-num="if_st_alarm_1dp">3.4%</span> · row <span data-col="row-f1-val" data-num="if_st_row_f1">0.068</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill" data-bar="if_st_f1_pct" style="width: 6.55%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="if_st_alarm_bar_pct" style="width: 17.11%"></div></div>
+          </div>
+        </div>
+        <div class="results-card results-card--muted" data-slug="rnd_st">
+          <span class="results-card-name">Random scores, static</span>
+          <span class="results-card-nums"><span data-col="f1-val" data-num="rnd_st_f1">0.032</span> · <span class="alarm-num" data-col="alarm-val" data-num="rnd_st_alarm_1dp">2.4%</span> · row <span data-col="row-f1-val" data-num="rnd_st_row_f1">0.054</span></span>
+          <div class="results-card-bars">
+            <div data-col="f1-bar"><div class="bar-fill bar-fill--muted" data-bar="rnd_st_f1_pct" style="width: 3.2%"></div></div>
+            <div data-col="alarm-bar"><div class="bar-fill bar-fill--alarm" data-bar="rnd_st_alarm_bar_pct" style="width: 12.07%"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <p class="table-caption" style="max-width: 920px"><span class="mono" style="font-size: 13px; color: var(--label)">Table 2</span> &nbsp;Event-level and row-level scores, no point adjustment (<a href="https://arxiv.org/abs/2109.05257">Kim et al., AAAI 2022</a>). Black bars: event F1 (0–1). Orange bars: rows under alarm (0–20%). NASA's published file lists P-2 twice (<span data-num="nasa_port_tp">87</span>/<span data-num="nasa_port_fp">13</span>/<span data-num="nasa_port_fn">18</span> across <span data-num="nasa_check_rows">82</span> rows); here P-2 is merged into one event, giving <span data-num="nasa_tp">86</span>/<span data-num="nasa_fp">13</span>/<span data-num="nasa_fn">18</span> on <span data-num="channels_all">81</span> channels (and <span data-num="nasa_70_tp">76</span>/<span data-num="nasa_70_fp">13</span>/<span data-num="nasa_70_fn">16</span> on <span data-num="channels_70">70</span> channels).</p>
+
+      <!-- Full-tables drawer (<details>: works with or without JavaScript) -->
+      <details class="full-drawer">
+        <summary>Full tables: both thresholds, no-sensor-check rows, precision, recall by class, chance percentile and flooded channels</summary>
+        <div class="full-drawer-body">
+          <!-- 81 channels full tables -->
+          <div data-full-group="81">
+            <h3 class="full-drawer-sub">All <span data-num="channels_all">81</span> channels — Dynamic threshold (<span data-num="events_all">104</span> events)</h3>
+            <div class="table-scroll">
+              <table class="full-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Detector</th><th scope="col">Rows under alarm</th><th scope="col">TP</th><th scope="col">FN</th><th scope="col">FP</th><th scope="col">Event F1</th><th scope="col">Row F1</th><th scope="col">Prec</th><th scope="col">Rec</th><th scope="col">F0.5</th><th scope="col">Rec pt</th><th scope="col">Rec ctx</th><th scope="col">Row P</th><th scope="col">Row R</th><th scope="col">Chance %</th><th scope="col" style="text-align:left">Flooded</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Isolation Forest</th><td class="alarm-num" data-num="full_81_dynamic_isolation_forest_alarm">0.180%</td><td data-num="full_81_dynamic_isolation_forest_tp">3</td><td data-num="full_81_dynamic_isolation_forest_fn">101</td><td data-num="full_81_dynamic_isolation_forest_fp">1</td><td data-num="full_81_dynamic_isolation_forest_f1">0.056</td><td data-num="full_81_dynamic_isolation_forest_row_f1">0.009</td><td data-num="full_81_dynamic_isolation_forest_precision">0.750</td><td data-num="full_81_dynamic_isolation_forest_recall">0.029</td><td data-num="full_81_dynamic_isolation_forest_f0_5">0.125</td><td data-num="full_81_dynamic_isolation_forest_recall_pt">0.049</td><td data-num="full_81_dynamic_isolation_forest_recall_ctx">0.000</td><td data-num="full_81_dynamic_isolation_forest_row_prec">0.344</td><td data-num="full_81_dynamic_isolation_forest_row_rec">0.005</td><td data-num="full_81_dynamic_isolation_forest_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_isolation_forest_flooded">none</td></tr>
+                  <tr><th scope="row">PCA</th><td class="alarm-num" data-num="full_81_dynamic_pca_alarm">9.730%</td><td data-num="full_81_dynamic_pca_tp">56</td><td data-num="full_81_dynamic_pca_fn">48</td><td data-num="full_81_dynamic_pca_fp">147</td><td data-num="full_81_dynamic_pca_f1">0.365</td><td data-num="full_81_dynamic_pca_row_f1">0.260</td><td data-num="full_81_dynamic_pca_precision">0.276</td><td data-num="full_81_dynamic_pca_recall">0.538</td><td data-num="full_81_dynamic_pca_f0_5">0.306</td><td data-num="full_81_dynamic_pca_recall_pt">0.672</td><td data-num="full_81_dynamic_pca_recall_ctx">0.349</td><td data-num="full_81_dynamic_pca_row_prec">0.304</td><td data-num="full_81_dynamic_pca_row_rec">0.227</td><td data-num="full_81_dynamic_pca_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_pca_flooded">none</td></tr>
+                  <tr class="row-best"><th scope="row">LSTM forecaster</th><td class="alarm-num" data-num="full_81_dynamic_lstm_alarm">4.698%</td><td data-num="full_81_dynamic_lstm_tp">66</td><td data-num="full_81_dynamic_lstm_fn">38</td><td data-num="full_81_dynamic_lstm_fp">8</td><td data-num="full_81_dynamic_lstm_f1">0.742</td><td data-num="full_81_dynamic_lstm_row_f1">0.325</td><td data-num="full_81_dynamic_lstm_precision">0.892</td><td data-num="full_81_dynamic_lstm_recall">0.635</td><td data-num="full_81_dynamic_lstm_f0_5">0.825</td><td data-num="full_81_dynamic_lstm_recall_pt">0.689</td><td data-num="full_81_dynamic_lstm_recall_ctx">0.558</td><td data-num="full_81_dynamic_lstm_row_prec">0.612</td><td data-num="full_81_dynamic_lstm_row_rec">0.221</td><td data-num="full_81_dynamic_lstm_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_lstm_flooded">none</td></tr>
+                  <tr><th scope="row">LSTM forecaster, no sensor check</th><td class="alarm-num" data-num="full_81_dynamic_lstm_nc_alarm">5.848%</td><td data-num="full_81_dynamic_lstm_nc_tp">75</td><td data-num="full_81_dynamic_lstm_nc_fn">29</td><td data-num="full_81_dynamic_lstm_nc_fp">21</td><td data-num="full_81_dynamic_lstm_nc_f1">0.750</td><td data-num="full_81_dynamic_lstm_nc_row_f1">0.339</td><td data-num="full_81_dynamic_lstm_nc_precision">0.781</td><td data-num="full_81_dynamic_lstm_nc_recall">0.721</td><td data-num="full_81_dynamic_lstm_nc_f0_5">0.768</td><td data-num="full_81_dynamic_lstm_nc_recall_pt">0.820</td><td data-num="full_81_dynamic_lstm_nc_recall_ctx">0.581</td><td data-num="full_81_dynamic_lstm_nc_row_prec">0.547</td><td data-num="full_81_dynamic_lstm_nc_row_rec">0.246</td><td data-num="full_81_dynamic_lstm_nc_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_lstm_nc_flooded">none</td></tr>
+                  <tr><th scope="row">1D-CNN autoencoder</th><td class="alarm-num" data-num="full_81_dynamic_cnn_alarm">5.659%</td><td data-num="full_81_dynamic_cnn_tp">63</td><td data-num="full_81_dynamic_cnn_fn">41</td><td data-num="full_81_dynamic_cnn_fp">34</td><td data-num="full_81_dynamic_cnn_f1">0.627</td><td data-num="full_81_dynamic_cnn_row_f1">0.304</td><td data-num="full_81_dynamic_cnn_precision">0.649</td><td data-num="full_81_dynamic_cnn_recall">0.606</td><td data-num="full_81_dynamic_cnn_f0_5">0.640</td><td data-num="full_81_dynamic_cnn_recall_pt">0.656</td><td data-num="full_81_dynamic_cnn_recall_ctx">0.535</td><td data-num="full_81_dynamic_cnn_row_prec">0.501</td><td data-num="full_81_dynamic_cnn_row_rec">0.218</td><td data-num="full_81_dynamic_cnn_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_cnn_flooded">none</td></tr>
+                  <tr class="row-ref"><th scope="row">NASA telemanom (published)</th><td class="alarm-num" data-num="full_81_dynamic_nasa_reference_alarm">5.381%</td><td data-num="full_81_dynamic_nasa_reference_tp">86</td><td data-num="full_81_dynamic_nasa_reference_fn">18</td><td data-num="full_81_dynamic_nasa_reference_fp">13</td><td data-num="full_81_dynamic_nasa_reference_f1">0.847</td><td data-num="full_81_dynamic_nasa_reference_row_f1">0.349</td><td data-num="full_81_dynamic_nasa_reference_precision">0.869</td><td data-num="full_81_dynamic_nasa_reference_recall">0.827</td><td data-num="full_81_dynamic_nasa_reference_f0_5">0.860</td><td data-num="full_81_dynamic_nasa_reference_recall_pt">0.902</td><td data-num="full_81_dynamic_nasa_reference_recall_ctx">0.721</td><td data-num="full_81_dynamic_nasa_reference_row_prec">0.596</td><td data-num="full_81_dynamic_nasa_reference_row_rec">0.246</td><td data-num="full_81_dynamic_nasa_reference_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_nasa_reference_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity)</th><td class="alarm-num" data-num="full_81_dynamic_last_value_alarm">2.467%</td><td data-num="full_81_dynamic_last_value_tp">45</td><td data-num="full_81_dynamic_last_value_fn">59</td><td data-num="full_81_dynamic_last_value_fp">5</td><td data-num="full_81_dynamic_last_value_f1">0.584</td><td data-num="full_81_dynamic_last_value_row_f1">0.161</td><td data-num="full_81_dynamic_last_value_precision">0.900</td><td data-num="full_81_dynamic_last_value_recall">0.433</td><td data-num="full_81_dynamic_last_value_f0_5">0.740</td><td data-num="full_81_dynamic_last_value_recall_pt">0.508</td><td data-num="full_81_dynamic_last_value_recall_ctx">0.326</td><td data-num="full_81_dynamic_last_value_row_prec">0.506</td><td data-num="full_81_dynamic_last_value_row_rec">0.096</td><td data-num="full_81_dynamic_last_value_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_last_value_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity), no sensor check</th><td class="alarm-num" data-num="full_81_dynamic_last_value_nc_alarm">4.464%</td><td data-num="full_81_dynamic_last_value_nc_tp">69</td><td data-num="full_81_dynamic_last_value_nc_fn">35</td><td data-num="full_81_dynamic_last_value_nc_fp">24</td><td data-num="full_81_dynamic_last_value_nc_f1">0.701</td><td data-num="full_81_dynamic_last_value_nc_row_f1">0.248</td><td data-num="full_81_dynamic_last_value_nc_precision">0.742</td><td data-num="full_81_dynamic_last_value_nc_recall">0.663</td><td data-num="full_81_dynamic_last_value_nc_f0_5">0.725</td><td data-num="full_81_dynamic_last_value_nc_recall_pt">0.803</td><td data-num="full_81_dynamic_last_value_nc_recall_ctx">0.465</td><td data-num="full_81_dynamic_last_value_nc_row_prec">0.486</td><td data-num="full_81_dynamic_last_value_nc_row_rec">0.166</td><td data-num="full_81_dynamic_last_value_nc_chance">100.0</td><td class="flooded-col" data-num="full_81_dynamic_last_value_nc_flooded">none</td></tr>
+                  <tr class="row-muted"><th scope="row">Random scores, mean of 20 seeds ± std</th><td class="alarm-num" data-num="full_81_dynamic_random_alarm">0.029 ± 0.028%</td><td data-num="full_81_dynamic_random_tp">0.1 ± 0.2</td><td data-num="full_81_dynamic_random_fn">104.0 ± 0.2</td><td data-num="full_81_dynamic_random_fp">0.7 ± 0.7</td><td data-num="full_81_dynamic_random_f1">0.001 ± 0.004</td><td data-num="full_81_dynamic_random_row_f1">0.000 ± 0.001</td><td data-num="full_81_dynamic_random_precision">n/a</td><td data-num="full_81_dynamic_random_recall">0.000 ± 0.002</td><td data-num="full_81_dynamic_random_f0_5">0.002 ± 0.010</td><td data-num="full_81_dynamic_random_recall_pt">0.001 ± 0.004</td><td data-num="full_81_dynamic_random_recall_ctx">0.000 ± 0.000</td><td data-num="full_81_dynamic_random_row_prec">n/a</td><td data-num="full_81_dynamic_random_row_rec">0.000 ± 0.000</td><td data-num="full_81_dynamic_random_chance">n/a</td><td class="flooded-col" data-num="full_81_dynamic_random_flooded">none</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3 class="full-drawer-sub">All <span data-num="channels_all">81</span> channels — Static threshold (<span data-num="events_all">104</span> events)</h3>
+            <div class="table-scroll">
+              <table class="full-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Detector</th><th scope="col">Rows under alarm</th><th scope="col">TP</th><th scope="col">FN</th><th scope="col">FP</th><th scope="col">Event F1</th><th scope="col">Row F1</th><th scope="col">Prec</th><th scope="col">Rec</th><th scope="col">F0.5</th><th scope="col">Rec pt</th><th scope="col">Rec ctx</th><th scope="col">Row P</th><th scope="col">Row R</th><th scope="col">Chance %</th><th scope="col" style="text-align:left">Flooded</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Isolation Forest</th><td class="alarm-num" data-num="full_81_static_isolation_forest_alarm">3.422%</td><td data-num="full_81_static_isolation_forest_tp">66</td><td data-num="full_81_static_isolation_forest_fn">38</td><td data-num="full_81_static_isolation_forest_fp">1846</td><td data-num="full_81_static_isolation_forest_f1">0.065</td><td data-num="full_81_static_isolation_forest_row_f1">0.068</td><td data-num="full_81_static_isolation_forest_precision">0.035</td><td data-num="full_81_static_isolation_forest_recall">0.635</td><td data-num="full_81_static_isolation_forest_f0_5">0.043</td><td data-num="full_81_static_isolation_forest_recall_pt">0.721</td><td data-num="full_81_static_isolation_forest_recall_ctx">0.512</td><td data-num="full_81_static_isolation_forest_row_prec">0.164</td><td data-num="full_81_static_isolation_forest_row_rec">0.043</td><td data-num="full_81_static_isolation_forest_chance">95.7</td><td class="flooded-col" data-num="full_81_static_isolation_forest_flooded">P-14</td></tr>
+                  <tr><th scope="row">PCA</th><td class="alarm-num" data-num="full_81_static_pca_alarm">15.907%</td><td data-num="full_81_static_pca_tp">74</td><td data-num="full_81_static_pca_fn">30</td><td data-num="full_81_static_pca_fp">1873</td><td data-num="full_81_static_pca_f1">0.072</td><td data-num="full_81_static_pca_row_f1">0.363</td><td data-num="full_81_static_pca_precision">0.038</td><td data-num="full_81_static_pca_recall">0.712</td><td data-num="full_81_static_pca_f0_5">0.047</td><td data-num="full_81_static_pca_recall_pt">0.869</td><td data-num="full_81_static_pca_recall_ctx">0.488</td><td data-num="full_81_static_pca_row_prec">0.331</td><td data-num="full_81_static_pca_row_rec">0.404</td><td data-num="full_81_static_pca_chance">100.0</td><td class="flooded-col" data-num="full_81_static_pca_flooded">A-8, A-9, D-5, M-6, M-7, P-14, P-15, R-1</td></tr>
+                  <tr><th scope="row">LSTM forecaster</th><td class="alarm-num" data-num="full_81_static_lstm_alarm">19.591%</td><td data-num="full_81_static_lstm_tp">98</td><td data-num="full_81_static_lstm_fn">6</td><td data-num="full_81_static_lstm_fp">2677</td><td data-num="full_81_static_lstm_f1">0.068</td><td data-num="full_81_static_lstm_row_f1">0.437</td><td data-num="full_81_static_lstm_precision">0.035</td><td data-num="full_81_static_lstm_recall">0.942</td><td data-num="full_81_static_lstm_f0_5">0.044</td><td data-num="full_81_static_lstm_recall_pt">1.000</td><td data-num="full_81_static_lstm_recall_ctx">0.860</td><td data-num="full_81_static_lstm_row_prec">0.364</td><td data-num="full_81_static_lstm_row_rec">0.547</td><td data-num="full_81_static_lstm_chance">100.0</td><td class="flooded-col" data-num="full_81_static_lstm_flooded">A-5, A-8, A-9, C-2, D-3, D-4, D-5, D-16, M-6, P-14, P-15</td></tr>
+                  <tr><th scope="row">1D-CNN autoencoder</th><td class="alarm-num" data-num="full_81_static_cnn_alarm">23.369%</td><td data-num="full_81_static_cnn_tp">95</td><td data-num="full_81_static_cnn_fn">9</td><td data-num="full_81_static_cnn_fp">2620</td><td data-num="full_81_static_cnn_f1">0.067</td><td data-num="full_81_static_cnn_row_f1">0.400</td><td data-num="full_81_static_cnn_precision">0.035</td><td data-num="full_81_static_cnn_recall">0.913</td><td data-num="full_81_static_cnn_f0_5">0.043</td><td data-num="full_81_static_cnn_recall_pt">0.967</td><td data-num="full_81_static_cnn_recall_ctx">0.837</td><td data-num="full_81_static_cnn_row_prec">0.312</td><td data-num="full_81_static_cnn_row_rec">0.559</td><td data-num="full_81_static_cnn_chance">100.0</td><td class="flooded-col" data-num="full_81_static_cnn_flooded">A-8, A-9, C-2, D-5, D-12, D-16, M-6, P-4, P-15, R-1</td></tr>
+                  <tr class="row-ref"><th scope="row">NASA telemanom (published)</th><td class="alarm-num" data-num="full_81_static_nasa_reference_alarm">5.381%</td><td data-num="full_81_static_nasa_reference_tp">86</td><td data-num="full_81_static_nasa_reference_fn">18</td><td data-num="full_81_static_nasa_reference_fp">13</td><td data-num="full_81_static_nasa_reference_f1">0.847</td><td data-num="full_81_static_nasa_reference_row_f1">0.349</td><td data-num="full_81_static_nasa_reference_precision">0.869</td><td data-num="full_81_static_nasa_reference_recall">0.827</td><td data-num="full_81_static_nasa_reference_f0_5">0.860</td><td data-num="full_81_static_nasa_reference_recall_pt">0.902</td><td data-num="full_81_static_nasa_reference_recall_ctx">0.721</td><td data-num="full_81_static_nasa_reference_row_prec">0.596</td><td data-num="full_81_static_nasa_reference_row_rec">0.246</td><td data-num="full_81_static_nasa_reference_chance">100.0</td><td class="flooded-col" data-num="full_81_static_nasa_reference_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity)</th><td class="alarm-num" data-num="full_81_static_last_value_alarm">6.705%</td><td data-num="full_81_static_last_value_tp">88</td><td data-num="full_81_static_last_value_fn">16</td><td data-num="full_81_static_last_value_fp">1947</td><td data-num="full_81_static_last_value_f1">0.082</td><td data-num="full_81_static_last_value_row_f1">0.223</td><td data-num="full_81_static_last_value_precision">0.043</td><td data-num="full_81_static_last_value_recall">0.846</td><td data-num="full_81_static_last_value_f0_5">0.053</td><td data-num="full_81_static_last_value_recall_pt">0.934</td><td data-num="full_81_static_last_value_recall_ctx">0.721</td><td data-num="full_81_static_last_value_row_prec">0.328</td><td data-num="full_81_static_last_value_row_rec">0.169</td><td data-num="full_81_static_last_value_chance">100.0</td><td class="flooded-col" data-num="full_81_static_last_value_flooded">A-5, A-9, C-2, D-16, P-14</td></tr>
+                  <tr class="row-muted"><th scope="row">Random scores, mean of 20 seeds ± std</th><td class="alarm-num" data-num="full_81_static_random_alarm">2.413 ± 0.355%</td><td data-num="full_81_static_random_tp">76.8 ± 2.6</td><td data-num="full_81_static_random_fn">27.2 ± 2.6</td><td data-num="full_81_static_random_fp">4620.8 ± 232.8</td><td data-num="full_81_static_random_f1">0.032 ± 0.002</td><td data-num="full_81_static_random_row_f1">0.054 ± 0.018</td><td data-num="full_81_static_random_precision">0.016 ± 0.001</td><td data-num="full_81_static_random_recall">0.738 ± 0.025</td><td data-num="full_81_static_random_f0_5">0.020 ± 0.001</td><td data-num="full_81_static_random_recall_pt">0.718 ± 0.037</td><td data-num="full_81_static_random_recall_ctx">0.766 ± 0.048</td><td data-num="full_81_static_random_row_prec">0.170 ± 0.037</td><td data-num="full_81_static_random_row_rec">0.032 ± 0.011</td><td data-num="full_81_static_random_chance">56.2 ± 31.9</td><td class="flooded-col" data-num="full_81_static_random_flooded">D-12 (in 4 of 20 runs)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 70 channels full tables (also visible in no-JS mode; toggled cleanly by JS) -->
+          <div data-full-group="70">
+            <h3 class="full-drawer-sub"><span data-num="channels_70">70</span> channels ([-1, 1] scaled) — Dynamic threshold (<span data-num="events_70">92</span> events)</h3>
+            <div class="table-scroll">
+              <table class="full-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Detector</th><th scope="col">Rows under alarm</th><th scope="col">TP</th><th scope="col">FN</th><th scope="col">FP</th><th scope="col">Event F1</th><th scope="col">Row F1</th><th scope="col">Prec</th><th scope="col">Rec</th><th scope="col">F0.5</th><th scope="col">Rec pt</th><th scope="col">Rec ctx</th><th scope="col">Row P</th><th scope="col">Row R</th><th scope="col">Chance %</th><th scope="col" style="text-align:left">Flooded</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Isolation Forest</th><td class="alarm-num" data-num="full_70_dynamic_isolation_forest_alarm">0.174%</td><td data-num="full_70_dynamic_isolation_forest_tp">2</td><td data-num="full_70_dynamic_isolation_forest_fn">90</td><td data-num="full_70_dynamic_isolation_forest_fp">1</td><td data-num="full_70_dynamic_isolation_forest_f1">0.042</td><td data-num="full_70_dynamic_isolation_forest_row_f1">0.008</td><td data-num="full_70_dynamic_isolation_forest_precision">0.667</td><td data-num="full_70_dynamic_isolation_forest_recall">0.022</td><td data-num="full_70_dynamic_isolation_forest_f0_5">0.096</td><td data-num="full_70_dynamic_isolation_forest_recall_pt">0.035</td><td data-num="full_70_dynamic_isolation_forest_recall_ctx">0.000</td><td data-num="full_70_dynamic_isolation_forest_row_prec">0.287</td><td data-num="full_70_dynamic_isolation_forest_row_rec">0.004</td><td data-num="full_70_dynamic_isolation_forest_chance">99.3</td><td class="flooded-col" data-num="full_70_dynamic_isolation_forest_flooded">none</td></tr>
+                  <tr><th scope="row">PCA</th><td class="alarm-num" data-num="full_70_dynamic_pca_alarm">9.243%</td><td data-num="full_70_dynamic_pca_tp">48</td><td data-num="full_70_dynamic_pca_fn">44</td><td data-num="full_70_dynamic_pca_fp">139</td><td data-num="full_70_dynamic_pca_f1">0.344</td><td data-num="full_70_dynamic_pca_row_f1">0.242</td><td data-num="full_70_dynamic_pca_precision">0.257</td><td data-num="full_70_dynamic_pca_recall">0.522</td><td data-num="full_70_dynamic_pca_f0_5">0.286</td><td data-num="full_70_dynamic_pca_recall_pt">0.702</td><td data-num="full_70_dynamic_pca_recall_ctx">0.229</td><td data-num="full_70_dynamic_pca_row_prec">0.287</td><td data-num="full_70_dynamic_pca_row_rec">0.209</td><td data-num="full_70_dynamic_pca_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_pca_flooded">none</td></tr>
+                  <tr class="row-best"><th scope="row">LSTM forecaster</th><td class="alarm-num" data-num="full_70_dynamic_lstm_alarm">4.615%</td><td data-num="full_70_dynamic_lstm_tp">61</td><td data-num="full_70_dynamic_lstm_fn">31</td><td data-num="full_70_dynamic_lstm_fp">7</td><td data-num="full_70_dynamic_lstm_f1">0.762</td><td data-num="full_70_dynamic_lstm_row_f1">0.333</td><td data-num="full_70_dynamic_lstm_precision">0.897</td><td data-num="full_70_dynamic_lstm_recall">0.663</td><td data-num="full_70_dynamic_lstm_f0_5">0.838</td><td data-num="full_70_dynamic_lstm_recall_pt">0.702</td><td data-num="full_70_dynamic_lstm_recall_ctx">0.600</td><td data-num="full_70_dynamic_lstm_row_prec">0.623</td><td data-num="full_70_dynamic_lstm_row_rec">0.227</td><td data-num="full_70_dynamic_lstm_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_lstm_flooded">none</td></tr>
+                  <tr><th scope="row">LSTM forecaster, no sensor check</th><td class="alarm-num" data-num="full_70_dynamic_lstm_nc_alarm">5.793%</td><td data-num="full_70_dynamic_lstm_nc_tp">70</td><td data-num="full_70_dynamic_lstm_nc_fn">22</td><td data-num="full_70_dynamic_lstm_nc_fp">19</td><td data-num="full_70_dynamic_lstm_nc_f1">0.773</td><td data-num="full_70_dynamic_lstm_nc_row_f1">0.348</td><td data-num="full_70_dynamic_lstm_nc_precision">0.787</td><td data-num="full_70_dynamic_lstm_nc_recall">0.761</td><td data-num="full_70_dynamic_lstm_nc_f0_5">0.781</td><td data-num="full_70_dynamic_lstm_nc_recall_pt">0.842</td><td data-num="full_70_dynamic_lstm_nc_recall_ctx">0.629</td><td data-num="full_70_dynamic_lstm_nc_row_prec">0.555</td><td data-num="full_70_dynamic_lstm_nc_row_rec">0.254</td><td data-num="full_70_dynamic_lstm_nc_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_lstm_nc_flooded">none</td></tr>
+                  <tr><th scope="row">1D-CNN autoencoder</th><td class="alarm-num" data-num="full_70_dynamic_cnn_alarm">5.403%</td><td data-num="full_70_dynamic_cnn_tp">57</td><td data-num="full_70_dynamic_cnn_fn">35</td><td data-num="full_70_dynamic_cnn_fp">30</td><td data-num="full_70_dynamic_cnn_f1">0.637</td><td data-num="full_70_dynamic_cnn_row_f1">0.311</td><td data-num="full_70_dynamic_cnn_precision">0.655</td><td data-num="full_70_dynamic_cnn_recall">0.620</td><td data-num="full_70_dynamic_cnn_f0_5">0.648</td><td data-num="full_70_dynamic_cnn_recall_pt">0.667</td><td data-num="full_70_dynamic_cnn_recall_ctx">0.543</td><td data-num="full_70_dynamic_cnn_row_prec">0.521</td><td data-num="full_70_dynamic_cnn_row_rec">0.222</td><td data-num="full_70_dynamic_cnn_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_cnn_flooded">none</td></tr>
+                  <tr class="row-ref"><th scope="row">NASA telemanom (published)</th><td class="alarm-num" data-num="full_70_dynamic_nasa_reference_alarm">5.087%</td><td data-num="full_70_dynamic_nasa_reference_tp">76</td><td data-num="full_70_dynamic_nasa_reference_fn">16</td><td data-num="full_70_dynamic_nasa_reference_fp">13</td><td data-num="full_70_dynamic_nasa_reference_f1">0.840</td><td data-num="full_70_dynamic_nasa_reference_row_f1">0.343</td><td data-num="full_70_dynamic_nasa_reference_precision">0.854</td><td data-num="full_70_dynamic_nasa_reference_recall">0.826</td><td data-num="full_70_dynamic_nasa_reference_f0_5">0.848</td><td data-num="full_70_dynamic_nasa_reference_recall_pt">0.895</td><td data-num="full_70_dynamic_nasa_reference_recall_ctx">0.714</td><td data-num="full_70_dynamic_nasa_reference_row_prec">0.599</td><td data-num="full_70_dynamic_nasa_reference_row_rec">0.241</td><td data-num="full_70_dynamic_nasa_reference_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_nasa_reference_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity)</th><td class="alarm-num" data-num="full_70_dynamic_last_value_alarm">2.275%</td><td data-num="full_70_dynamic_last_value_tp">40</td><td data-num="full_70_dynamic_last_value_fn">52</td><td data-num="full_70_dynamic_last_value_fp">4</td><td data-num="full_70_dynamic_last_value_f1">0.588</td><td data-num="full_70_dynamic_last_value_row_f1">0.163</td><td data-num="full_70_dynamic_last_value_precision">0.909</td><td data-num="full_70_dynamic_last_value_recall">0.435</td><td data-num="full_70_dynamic_last_value_f0_5">0.746</td><td data-num="full_70_dynamic_last_value_recall_pt">0.509</td><td data-num="full_70_dynamic_last_value_recall_ctx">0.314</td><td data-num="full_70_dynamic_last_value_row_prec">0.536</td><td data-num="full_70_dynamic_last_value_row_rec">0.096</td><td data-num="full_70_dynamic_last_value_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_last_value_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity), no sensor check</th><td class="alarm-num" data-num="full_70_dynamic_last_value_nc_alarm">4.363%</td><td data-num="full_70_dynamic_last_value_nc_tp">64</td><td data-num="full_70_dynamic_last_value_nc_fn">28</td><td data-num="full_70_dynamic_last_value_nc_fp">23</td><td data-num="full_70_dynamic_last_value_nc_f1">0.715</td><td data-num="full_70_dynamic_last_value_nc_row_f1">0.255</td><td data-num="full_70_dynamic_last_value_nc_precision">0.736</td><td data-num="full_70_dynamic_last_value_nc_recall">0.696</td><td data-num="full_70_dynamic_last_value_nc_f0_5">0.727</td><td data-num="full_70_dynamic_last_value_nc_recall_pt">0.825</td><td data-num="full_70_dynamic_last_value_nc_recall_ctx">0.486</td><td data-num="full_70_dynamic_last_value_nc_row_prec">0.499</td><td data-num="full_70_dynamic_last_value_nc_row_rec">0.172</td><td data-num="full_70_dynamic_last_value_nc_chance">100.0</td><td class="flooded-col" data-num="full_70_dynamic_last_value_nc_flooded">none</td></tr>
+                  <tr class="row-muted"><th scope="row">Random scores, mean of 20 seeds ± std</th><td class="alarm-num" data-num="full_70_dynamic_random_alarm">0.030 ± 0.030%</td><td data-num="full_70_dynamic_random_tp">0.1 ± 0.2</td><td data-num="full_70_dynamic_random_fn">92.0 ± 0.2</td><td data-num="full_70_dynamic_random_fp">0.7 ± 0.7</td><td data-num="full_70_dynamic_random_f1">0.001 ± 0.005</td><td data-num="full_70_dynamic_random_row_f1">0.000 ± 0.001</td><td data-num="full_70_dynamic_random_precision">n/a</td><td data-num="full_70_dynamic_random_recall">0.001 ± 0.002</td><td data-num="full_70_dynamic_random_f0_5">0.003 ± 0.012</td><td data-num="full_70_dynamic_random_recall_pt">0.001 ± 0.004</td><td data-num="full_70_dynamic_random_recall_ctx">0.000 ± 0.000</td><td data-num="full_70_dynamic_random_row_prec">n/a</td><td data-num="full_70_dynamic_random_row_rec">0.000 ± 0.000</td><td data-num="full_70_dynamic_random_chance">n/a</td><td class="flooded-col" data-num="full_70_dynamic_random_flooded">none</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h3 class="full-drawer-sub"><span data-num="channels_70">70</span> channels ([-1, 1] scaled) — Static threshold (<span data-num="events_70">92</span> events)</h3>
+            <div class="table-scroll">
+              <table class="full-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Detector</th><th scope="col">Rows under alarm</th><th scope="col">TP</th><th scope="col">FN</th><th scope="col">FP</th><th scope="col">Event F1</th><th scope="col">Row F1</th><th scope="col">Prec</th><th scope="col">Rec</th><th scope="col">F0.5</th><th scope="col">Rec pt</th><th scope="col">Rec ctx</th><th scope="col">Row P</th><th scope="col">Row R</th><th scope="col">Chance %</th><th scope="col" style="text-align:left">Flooded</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Isolation Forest</th><td class="alarm-num" data-num="full_70_static_isolation_forest_alarm">3.276%</td><td data-num="full_70_static_isolation_forest_tp">55</td><td data-num="full_70_static_isolation_forest_fn">37</td><td data-num="full_70_static_isolation_forest_fp">1662</td><td data-num="full_70_static_isolation_forest_f1">0.061</td><td data-num="full_70_static_isolation_forest_row_f1">0.065</td><td data-num="full_70_static_isolation_forest_precision">0.032</td><td data-num="full_70_static_isolation_forest_recall">0.598</td><td data-num="full_70_static_isolation_forest_f0_5">0.040</td><td data-num="full_70_static_isolation_forest_recall_pt">0.702</td><td data-num="full_70_static_isolation_forest_recall_ctx">0.429</td><td data-num="full_70_static_isolation_forest_row_prec">0.158</td><td data-num="full_70_static_isolation_forest_row_rec">0.041</td><td data-num="full_70_static_isolation_forest_chance">90.6</td><td class="flooded-col" data-num="full_70_static_isolation_forest_flooded">P-14</td></tr>
+                  <tr><th scope="row">PCA</th><td class="alarm-num" data-num="full_70_static_pca_alarm">16.202%</td><td data-num="full_70_static_pca_tp">62</td><td data-num="full_70_static_pca_fn">30</td><td data-num="full_70_static_pca_fp">1650</td><td data-num="full_70_static_pca_f1">0.069</td><td data-num="full_70_static_pca_row_f1">0.378</td><td data-num="full_70_static_pca_precision">0.036</td><td data-num="full_70_static_pca_recall">0.674</td><td data-num="full_70_static_pca_f0_5">0.045</td><td data-num="full_70_static_pca_recall_pt">0.860</td><td data-num="full_70_static_pca_recall_ctx">0.371</td><td data-num="full_70_static_pca_row_prec">0.336</td><td data-num="full_70_static_pca_row_rec">0.430</td><td data-num="full_70_static_pca_chance">100.0</td><td class="flooded-col" data-num="full_70_static_pca_flooded">A-8, A-9, D-5, M-7, P-14, P-15, R-1</td></tr>
+                  <tr><th scope="row">LSTM forecaster</th><td class="alarm-num" data-num="full_70_static_lstm_alarm">20.202%</td><td data-num="full_70_static_lstm_tp">86</td><td data-num="full_70_static_lstm_fn">6</td><td data-num="full_70_static_lstm_fp">2515</td><td data-num="full_70_static_lstm_f1">0.064</td><td data-num="full_70_static_lstm_row_f1">0.450</td><td data-num="full_70_static_lstm_precision">0.033</td><td data-num="full_70_static_lstm_recall">0.935</td><td data-num="full_70_static_lstm_f0_5">0.041</td><td data-num="full_70_static_lstm_recall_pt">1.000</td><td data-num="full_70_static_lstm_recall_ctx">0.829</td><td data-num="full_70_static_lstm_row_prec">0.366</td><td data-num="full_70_static_lstm_row_rec">0.583</td><td data-num="full_70_static_lstm_chance">100.0</td><td class="flooded-col" data-num="full_70_static_lstm_flooded">A-5, A-8, A-9, C-2, D-3, D-4, D-5, D-16, P-14, P-15</td></tr>
+                  <tr><th scope="row">1D-CNN autoencoder</th><td class="alarm-num" data-num="full_70_static_cnn_alarm">23.705%</td><td data-num="full_70_static_cnn_tp">83</td><td data-num="full_70_static_cnn_fn">9</td><td data-num="full_70_static_cnn_fp">2502</td><td data-num="full_70_static_cnn_f1">0.062</td><td data-num="full_70_static_cnn_row_f1">0.409</td><td data-num="full_70_static_cnn_precision">0.032</td><td data-num="full_70_static_cnn_recall">0.902</td><td data-num="full_70_static_cnn_f0_5">0.040</td><td data-num="full_70_static_cnn_recall_pt">0.965</td><td data-num="full_70_static_cnn_recall_ctx">0.800</td><td data-num="full_70_static_cnn_row_prec">0.313</td><td data-num="full_70_static_cnn_row_rec">0.587</td><td data-num="full_70_static_cnn_chance">100.0</td><td class="flooded-col" data-num="full_70_static_cnn_flooded">A-8, A-9, C-2, D-5, D-12, D-16, P-4, P-15, R-1</td></tr>
+                  <tr class="row-ref"><th scope="row">NASA telemanom (published)</th><td class="alarm-num" data-num="full_70_static_nasa_reference_alarm">5.087%</td><td data-num="full_70_static_nasa_reference_tp">76</td><td data-num="full_70_static_nasa_reference_fn">16</td><td data-num="full_70_static_nasa_reference_fp">13</td><td data-num="full_70_static_nasa_reference_f1">0.840</td><td data-num="full_70_static_nasa_reference_row_f1">0.343</td><td data-num="full_70_static_nasa_reference_precision">0.854</td><td data-num="full_70_static_nasa_reference_recall">0.826</td><td data-num="full_70_static_nasa_reference_f0_5">0.848</td><td data-num="full_70_static_nasa_reference_recall_pt">0.895</td><td data-num="full_70_static_nasa_reference_recall_ctx">0.714</td><td data-num="full_70_static_nasa_reference_row_prec">0.599</td><td data-num="full_70_static_nasa_reference_row_rec">0.241</td><td data-num="full_70_static_nasa_reference_chance">100.0</td><td class="flooded-col" data-num="full_70_static_nasa_reference_flooded">none</td></tr>
+                  <tr><th scope="row">Last value (sanity)</th><td class="alarm-num" data-num="full_70_static_last_value_alarm">6.858%</td><td data-num="full_70_static_last_value_tp">76</td><td data-num="full_70_static_last_value_fn">16</td><td data-num="full_70_static_last_value_fp">1800</td><td data-num="full_70_static_last_value_f1">0.077</td><td data-num="full_70_static_last_value_row_f1">0.228</td><td data-num="full_70_static_last_value_precision">0.041</td><td data-num="full_70_static_last_value_recall">0.826</td><td data-num="full_70_static_last_value_f0_5">0.050</td><td data-num="full_70_static_last_value_recall_pt">0.930</td><td data-num="full_70_static_last_value_recall_ctx">0.657</td><td data-num="full_70_static_last_value_row_prec">0.324</td><td data-num="full_70_static_last_value_row_rec">0.175</td><td data-num="full_70_static_last_value_chance">100.0</td><td class="flooded-col" data-num="full_70_static_last_value_flooded">A-5, A-9, C-2, D-16, P-14</td></tr>
+                  <tr class="row-muted"><th scope="row">Random scores, mean of 20 seeds ± std</th><td class="alarm-num" data-num="full_70_static_random_alarm">2.440 ± 0.371%</td><td data-num="full_70_static_random_tp">66.8 ± 2.2</td><td data-num="full_70_static_random_fn">25.2 ± 2.2</td><td data-num="full_70_static_random_fp">4420.2 ± 239.5</td><td data-num="full_70_static_random_f1">0.029 ± 0.002</td><td data-num="full_70_static_random_row_f1">0.056 ± 0.019</td><td data-num="full_70_static_random_precision">0.015 ± 0.001</td><td data-num="full_70_static_random_recall">0.726 ± 0.024</td><td data-num="full_70_static_random_f0_5">0.019 ± 0.001</td><td data-num="full_70_static_random_recall_pt">0.715 ± 0.036</td><td data-num="full_70_static_random_recall_ctx">0.743 ± 0.054</td><td data-num="full_70_static_random_row_prec">0.170 ± 0.039</td><td data-num="full_70_static_random_row_rec">0.034 ± 0.012</td><td data-num="full_70_static_random_chance">56.4 ± 31.0</td><td class="flooded-col" data-num="full_70_static_random_flooded">D-12 (in 4 of 20 runs)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="story-pair">
+        <div>
+          <h3>The threshold matters as much as the model</h3>
+          <p>Same LSTM, same scores. With the static threshold it finds <span data-num="lstm_st_tp">98</span> of <span data-num="events_all">104</span> events, but raises <span class="mono" style="font-size: 16px" data-num="lstm_st_fp">2,677</span> false alarms and floods <span data-num="lstm_st_flooded_n">11</span> channels: event F1 <span class="mono" style="font-size: 16px" data-num="lstm_st_f1">0.068</span> at <span class="mono alarm-num" style="font-size: 16px" data-num="lstm_st_alarm_1dp">19.6%</span> under alarm, row F1 <span class="mono" style="font-size: 16px" data-num="lstm_st_row_f1">0.437</span>. With the dynamic threshold: <span class="mono" style="font-size: 16px" data-num="lstm_dyn_fp">8</span> false alarms, event F1 <span class="mono" style="font-size: 16px" data-num="lstm_dyn_f1">0.742</span> at <span class="mono alarm-num" style="font-size: 16px" data-num="lstm_dyn_alarm_1dp">4.7%</span> under alarm, row F1 <span class="mono" style="font-size: 16px" data-num="lstm_dyn_row_f1">0.325</span>.</p>
+        </div>
+        <div>
+          <h3>The simplest baseline comes close</h3>
+          <p>"Next value equals this one" is no model at all. With telemanom's sensor check switched off it reaches event F1 <span class="mono" style="font-size: 16px" data-num="lv_nc_f1">0.701</span> at <span class="mono alarm-num" style="font-size: 16px" data-num="lv_nc_alarm_1dp">4.5%</span> under alarm (row F1 <span class="mono" style="font-size: 16px" data-num="lv_nc_row_f1">0.248</span>), against the LSTM's event F1 <span class="mono" style="font-size: 16px" data-num="lstm_nc_f1">0.750</span> at <span class="mono alarm-num" style="font-size: 16px" data-num="lstm_nc_alarm_1dp">5.8%</span> under alarm (row F1 <span class="mono" style="font-size: 16px" data-num="lstm_nc_row_f1">0.339</span>).</p>
+        </div>
+      </div>
+
+      <figure class="fig fig--overview">
+        <div class="plot-frame">
+          <img src="assets/img/results_overview.png" alt="Bar charts of event F1, rows under alarm and row F1 for every detector with the dynamic and static thresholds, and NASA's published run." width="1320" height="594" loading="lazy">
+        </div>
+        <figcaption class="figcap">
+          <span class="figcap-tag">Figure 5<span class="scroll-hint"> · scroll →</span></span>
+          <span class="figcap-body">Every detector with both thresholds, as plotted by the repo's own script (its colours: blue dynamic, green static, grey NASA). Isolation Forest with the static threshold reaches row F1 <span class="mono" style="font-size: 14px" data-num="if_st_row_f1">0.068</span>; random scores reach <span class="mono" style="font-size: 14px"><span data-num="rnd_st_row_f1">0.054</span> ± <span data-num="rnd_st_row_f1_std">0.018</span></span>.</span>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ==================== §6 FAILURE CASES ==================== -->
+  <section id="failures" class="band" aria-labelledby="h-failures">
+    <div class="wrap">
+      <div class="prose">
+        <p class="section-num">§6</p>
+        <h2 class="section-title" id="h-failures">Failure cases</h2>
+        <p class="section-lead">All three are failures of the LSTM. They were picked by a rule, not because they are easy to explain: the longest missed event, the longest false alarm, and the channel with the most normal rows under alarm. The rule was written after the results table was known.</p>
+      </div>
+
+      <figure class="fig" style="margin-top: 44px">
+        <div class="plot-frame plot-frame--scroll plot-frame--failures">
+          <img src="assets/img/failure_cases.png" alt="Three failures of the LSTM. A-9: the sensor drifts and the event goes unflagged. E-13: a jumpy sensor raises a false alarm. D-5: one alarm covers the whole file under the static threshold." width="1560" height="1008" loading="lazy">
+        </div>
+        <figcaption class="figcap">
+          <span class="figcap-tag">Figure 6<span class="scroll-hint"> · scroll →</span></span>
+          <span class="figcap-body">Left: the sensor. Right: the LSTM's score with its threshold. Orange: alarms. Grey: labelled anomalies.</span>
+        </figcaption>
+      </figure>
+
+      <div class="ruled-rows">
+        <div class="ruled-row">
+          <div class="ruled-row-head">
+            <span class="ruled-row-tag">CASE 1</span>
+            <h3 class="ruled-row-title">Missed event</h3>
+            <span class="ruled-row-sub"><span class="mono" style="font-size: 15px">A-9</span>, rows <span data-num="fc_a9_start">4569</span> to <span data-num="fc_a9_end">8433</span></span>
+          </div>
+          <div class="ruled-row-body">
+            <p>In training the sensor is always close to <span data-num="fc_a9_train_min">-1</span> or <span data-num="fc_a9_train_max">1</span>. In the test file it drifts slowly between them, which the model has never seen, so its error is high from the start. During the event the sensor sinks towards <span data-num="fc_a9_train_min">-1</span>, a level it knows, and the mean error falls from <span class="mono" style="font-size: 15px" data-num="fc_a9_mean_before">0.171</span> to <span class="mono" style="font-size: 15px" data-num="fc_a9_mean_inside">0.114</span>. To the model, the event looks more normal than the rows before it. NASA's published result misses it too.</p>
+          </div>
+        </div>
+
+        <div class="ruled-row">
+          <div class="ruled-row-head">
+            <span class="ruled-row-tag">CASE 2</span>
+            <h3 class="ruled-row-title">False alarm</h3>
+            <span class="ruled-row-sub"><span class="mono" style="font-size: 15px">E-13</span>, rows <span data-num="fc_e13_start">1315</span> to <span data-num="fc_e13_end">1683</span></span>
+          </div>
+          <div class="ruled-row-body">
+            <p>This sensor jumps up and down, and the LSTM gets the moment of a jump wrong. Its mean error is <span class="mono" style="font-size: 15px" data-num="fc_e13_jump_mean">0.366</span> on jumps and <span class="mono" style="font-size: 15px" data-num="fc_e13_flat_mean">0.051</span> on flat rows. Together these lift the smoothed error to <span class="mono" style="font-size: 15px" data-num="fc_e13_peak">0.150</span>, over the threshold of <span class="mono" style="font-size: 15px" data-num="fc_e13_thresh">0.125</span>. Without the errors at the jumps, the alarm is gone. <span data-num="fc_e13_lower_events">2</span> of the <span data-num="fc_e13_total_events">3</span> real events here peak lower, so a lower limit would not separate them from this alarm.</p>
+          </div>
+        </div>
+
+        <div class="ruled-row">
+          <div class="ruled-row-head">
+            <span class="ruled-row-tag">CASE 3</span>
+            <h3 class="ruled-row-title">Flood</h3>
+            <span class="ruled-row-sub"><span class="mono" style="font-size: 15px">D-5</span>, all <span data-num="fc_d5_normal_rows">7,327</span> normal rows under the static threshold</span>
+          </div>
+          <div class="ruled-row-body">
+            <p>The training sensor stays between <span class="mono" style="font-size: 15px" data-num="fc_d5_train_min">0.999</span> and <span class="mono" style="font-size: 15px" data-num="fc_d5_train_max">1</span>. The test sensor sits near <span class="mono" style="font-size: 15px" data-num="fc_d5_test_mean">-1</span>. The model has learned one level, so it is wrong by about <span class="mono" style="font-size: 15px" data-num="fc_d5_score_mean">1.65</span> on normal rows, while the limit is <span class="mono" style="font-size: 15px" data-num="fc_d5_limit">0.010</span>.</p>
+          </div>
+        </div>
+      </div>
+
+      <p class="section-lead prose" style="font-size: 18px"><strong>Cases 1 and 3 have the same cause:</strong> the test sensor runs at levels that training never showed. More detail is in <a href="https://github.com/harshtuned/AstraSentinel/blob/main/docs/phase_7.md#three-failure-cases"><span class="mono" style="font-size: 16px">docs/phase_7.md</span></a>.</p>
+    </div>
+  </section>
+
+  <!-- ==================== §7 WHAT I LEARNED ==================== -->
+  <section id="learned" class="band" aria-labelledby="h-learned">
+    <div class="wrap">
+      <div class="prose">
+        <p class="section-num">§7</p>
+        <h2 class="section-title" id="h-learned">What I learned</h2>
+        <p class="section-lead">Four lessons, each backed by numbers in the repo.</p>
+      </div>
+
+      <div class="ruled-rows">
+        <div class="ruled-row">
+          <div class="ruled-row-head ruled-row-head--wide">
+            <span class="ruled-row-tag">§7.1</span>
+            <h3 class="ruled-row-title">My CNN never saw the row it was scoring</h3>
+          </div>
+          <div class="ruled-row-body">
+            <p>Two broken CNN designs were found and fixed. The first never read the row it was supposed to score, yet it had the better event F1 on the five starter channels.</p>
+            <p>It was not brought back. Choosing a model by its test score is cheating, however good the number looks.</p>
+          </div>
+        </div>
+
+        <div class="ruled-row">
+          <div class="ruled-row-head ruled-row-head--wide">
+            <span class="ruled-row-tag">§7.2</span>
+            <h3 class="ruled-row-title">The simplest baseline is hard to beat</h3>
+          </div>
+          <div class="ruled-row-body">
+            <p>As a plain forecaster, the LSTM's validation error is lower than last value's on <span data-num="lv_val_lstm_wins">37</span> of <span data-num="channels_all">81</span> channels and not lower on <span data-num="lv_val_not_lower">24</span>. On the other <span data-num="lv_val_constant">20</span> the validation sensor never changes, so last value makes no error at all.</p>
+            <p>After thresholding the LSTM beats last value on both levels: event F1 <span class="mono" style="font-size: 15px" data-num="lstm_dyn_f1">0.742</span> at <span class="mono alarm-num" style="font-size: 15px" data-num="lstm_dyn_alarm_1dp">4.7%</span> under alarm (row F1 <span class="mono" style="font-size: 15px" data-num="lstm_dyn_row_f1">0.325</span>) against <span class="mono" style="font-size: 15px" data-num="lv_dyn_f1">0.584</span> at <span class="mono alarm-num" style="font-size: 15px" data-num="lv_dyn_alarm_1dp">2.5%</span> (row F1 <span class="mono" style="font-size: 15px" data-num="lv_dyn_row_f1">0.161</span>). With the sensor check off, the gap shrinks to event F1 <span class="mono" style="font-size: 15px" data-num="lstm_nc_f1">0.750</span> at <span class="mono alarm-num" style="font-size: 15px" data-num="lstm_nc_alarm_1dp">5.8%</span> (row F1 <span class="mono" style="font-size: 15px" data-num="lstm_nc_row_f1">0.339</span>) against <span class="mono" style="font-size: 15px" data-num="lv_nc_f1">0.701</span> at <span class="mono alarm-num" style="font-size: 15px" data-num="lv_nc_alarm_1dp">4.5%</span> (row F1 <span class="mono" style="font-size: 15px" data-num="lv_nc_row_f1">0.248</span>). The check costs last value more than the LSTM, so the tables show both versions; showing only the checked one would favour my own model.</p>
+          </div>
+        </div>
+
+        <div class="ruled-row">
+          <div class="ruled-row-head ruled-row-head--wide">
+            <span class="ruled-row-tag">§7.3</span>
+            <h3 class="ruled-row-title">Same models, same scores. New training, new models</h3>
+          </div>
+          <div class="ruled-row-body">
+            <p><span data-num="rescore_n_models">10</span> finished Kaggle models, scored again on a laptop CPU, differ by at most <span class="mono" style="font-size: 15px" data-num="rescore_max_diff">4.8e-06</span>, and none of their <span data-num="rescore_total_alarms">645</span> alarms changed. Scoring is stable.</p>
+            <p>Training is not. Retrained on the laptop's CPU with another PyTorch version (<span data-num="laptop_torch">2.15.0</span> on the laptop against <span data-num="gpu_torch">2.11.0</span> on Kaggle), the LSTM's test scores moved by <span class="mono" style="font-size: 15px" data-num="match_lstm_min_pct">5.6%</span> to <span class="mono" style="font-size: 15px" data-num="match_lstm_max_pct">53.8%</span> on average per starter channel, the CNN's by up to <span class="mono" style="font-size: 15px" data-num="match_cnn_max_pct">12.9%</span>. Each model was trained once, so small gaps between models mean little.</p>
+          </div>
+        </div>
+
+        <div class="ruled-row">
+          <div class="ruled-row-head ruled-row-head--wide">
+            <span class="ruled-row-tag">§7.4</span>
+            <h3 class="ruled-row-title">Built in phases, checked by an independent review</h3>
+          </div>
+          <div class="ruled-row-body">
+            <p>The project was built in phases with more than 600 automated tests. Each phase was checked by an independent review that recomputed every number from the result files.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="decisions-block" id="decisions">
+        <h3>Decisions made after seeing results</h3>
+        <p>These choices were not blind, so here they are with their reasons.</p>
+        <div class="table-scroll">
+          <table class="decisions-table">
+            <thead>
+              <tr>
+                <th scope="col" style="width: 40%">Decision</th>
+                <th scope="col" style="width: 60%">Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">The CNN was redesigned.</th>
+                <td>The first version never read the row it was supposed to score. It had the better event F1 on the starter channels and was replaced anyway.</td>
+              </tr>
+              <tr>
+                <th scope="row">The epoch limit went from 35 to <span data-num="cfg_max_epochs">100</span>.</th>
+                <td>Several validation losses were still falling at epoch 35.</td>
+              </tr>
+              <tr>
+                <th scope="row">Last value got the sensor check too.</th>
+                <td>Its scores are in sensor units, like those of the LSTM and the CNN.</td>
+              </tr>
+              <tr>
+                <th scope="row">The LSTM and last value are also shown without the check.</th>
+                <td>The check costs last value more than the LSTM, so showing only the checked rows would favour my own model.</td>
+              </tr>
+              <tr>
+                <th scope="row">Short files follow telemanom's own row count.</th>
+                <td>Otherwise <span class="mono" style="font-size: 14px">C-2</span> got a different rule than in telemanom. This came up because one of its events lay in the skipped rows, so a label played a part. No starter-channel number changed.</td>
+              </tr>
+              <tr>
+                <th scope="row">The rule for picking the failure cases was written.</th>
+                <td>The results table was already known by then.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== §8 LIMITATIONS ==================== -->
+  <section id="limitations" class="band" aria-labelledby="h-limits">
+    <div class="wrap limits-layout">
+      <div class="limits-head">
+        <p class="section-num">§8</p>
+        <h2 class="section-title" id="h-limits">Limitations</h2>
+        <p>What these results can't tell you.</p>
+      </div>
+
+      <ol class="numbered-list">
+        <li class="numbered-item">
+          <span class="numbered-idx">01</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">The scaling leak can't be undone.</p>
+            <p class="numbered-body">NASA scaled each sensor with the test file's own minimum and maximum (<a href="#data">§2</a>). The <span data-num="other_scaling_count">11</span> MSL channels that do not span -1 to 1 are left out in the <span data-num="channels_70">70</span>-channel view.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">02</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">The design was checked on <span data-num="starter_count">5</span> starter channels only.</p>
+            <p class="numbered-body"><span class="mono" style="font-size: 15px">A-4</span>, <span class="mono" style="font-size: 15px">P-1</span>, <span class="mono" style="font-size: 15px">T-1</span>, <span class="mono" style="font-size: 15px">C-1</span> and <span class="mono" style="font-size: 15px">D-14</span>. They are part of the results.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">03</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">The benchmark itself is disputed.</p>
+            <p class="numbered-body"><a href="https://arxiv.org/abs/2009.13807">Wu and Keogh</a> argue that most series in the popular benchmarks, NASA's included, have flaws such as trivial anomalies or wrong labels. That a rule as simple as last value does well here fits this.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">04</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">NASA's numbers come from its own run.</p>
+            <p class="numbered-body">It used another model setup and other training runs, so the gap to it has more than one cause.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">05</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">The baselines see one row at a time.</p>
+            <p class="numbered-body">They can't notice a frozen sensor. In <span data-num="const_sensor_count">16</span> channels the training sensor never changes, and there Isolation Forest does not see the sensor at all.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">06</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">One seed per model.</p>
+            <p class="numbered-body">Each model was trained once per channel. On the starter channels, two runs of the LSTM (laptop and Kaggle) found the same <span data-num="twice_tp">5</span> of <span data-num="twice_events">10</span> events, with <span class="mono alarm-num" style="font-size: 15px" data-num="twice_laptop_alarm_1dp">3.4%</span> and <span class="mono alarm-num" style="font-size: 15px" data-num="twice_kaggle_alarm_1dp">3.0%</span> of rows under alarm, but row F1 was <span class="mono" style="font-size: 15px" data-num="twice_laptop_row_f1">0.341</span> in one and <span class="mono" style="font-size: 15px" data-num="twice_kaggle_row_f1">0.279</span> in the other.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">07</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">GPU results are not bit-reproducible.</p>
+            <p class="numbered-body">Two complete GPU runs were never compared. Scoring the same saved models on CPU is stable (<a href="#learned">§7.3</a>).</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">08</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">The dynamic threshold is late.</p>
+            <p class="numbered-body">It decides in batches, so an alarm is known up to <span data-num="look_later_max">69</span> rows after its row, and up to <span data-num="look_first_max">1,849</span> rows in the first window. <span class="mono" style="font-size: 15px" data-num="look_never_pct">7.4%</span> of scored rows can never raise an alarm. A live monitor would not see these results at that moment.</p>
+          </div>
+        </li>
+        <li class="numbered-item">
+          <span class="numbered-idx">09</span>
+          <div class="numbered-copy">
+            <p class="numbered-title">Telemanom's exception for <span class="mono" style="font-size: 16px">C-2</span> is left out.</p>
+            <p class="numbered-body">Its code skips one smoothing step for <span class="mono" style="font-size: 15px">C-2</span> by name, because the anomaly there comes early. That uses a label. Without it, that event can't be found: on NASA's <span data-num="nasa_check_rows">82</span>-row check (before merging P-2), this gives <span class="mono" style="font-size: 15px"><span data-num="nasa_c2_tp">86</span>/<span data-num="nasa_c2_fp">13</span>/<span data-num="nasa_c2_fn">19</span></span> instead of <span class="mono" style="font-size: 15px"><span data-num="nasa_port_tp">87</span>/<span data-num="nasa_port_fp">13</span>/<span data-num="nasa_port_fn">18</span></span> — separate from the <span data-num="channels_all">81</span>-channel P-2-merged NASA reference of <span class="mono" style="font-size: 15px"><span data-num="nasa_tp">86</span>/<span data-num="nasa_fp">13</span>/<span data-num="nasa_fn">18</span></span>.</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ==================== §9 REPRODUCE IT ==================== -->
+  <section id="reproduce" class="band" aria-labelledby="h-repro">
+    <div class="wrap">
+      <div class="prose">
+        <p class="section-num">§9</p>
+        <h2 class="section-title" id="h-repro">Reproduce it</h2>
+        <p class="section-lead">Six steps from a fresh clone to every table and figure on this page. The run behind the tables trained <span data-num="gpu_n_models">162</span> models in about <span data-num="gpu_train_min">15</span> minutes of training on one <span data-num="gpu_name">Tesla T4</span>. A new training run gives slightly different numbers (<a href="#limitations">§8</a>).</p>
+      </div>
+
+      <div class="repro-grid">
+        <div class="repro-steps">
+          <ol class="steps-list">
+            <li>
+              <span class="step-idx">1</span>
+              <div>
+                <p class="step-title">Install</p>
+                <p class="step-body">Python 3.11 in a virtual environment; exact install lines in the <a href="https://github.com/harshtuned/AstraSentinel#reproduce">README</a>.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-idx">2</span>
+              <div>
+                <p class="step-title">Get the data</p>
+                <p class="step-body"><a href="https://www.kaggle.com/datasets/patrickfleith/nasa-anomaly-detection-dataset-smap-msl">NASA's SMAP &amp; MSL dataset</a> from Kaggle into <span class="mono" style="font-size: 14px">data/</span>. Labels are already in the repo.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-idx">3</span>
+              <div>
+                <p class="step-title">Run the tests</p>
+                <p class="step-body">600+ automated tests. A few compare against saved scores too large for the repo and are skipped in a fresh clone.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-idx">4</span>
+              <div>
+                <p class="step-title">Score the baselines</p>
+                <p class="step-body">Laptop, CPU.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-idx">5</span>
+              <div>
+                <p class="step-title">Train the LSTM and the CNN</p>
+                <p class="step-body">Kaggle notebook on a T4 GPU. It runs one fixed commit (<span class="mono" style="font-size: 14px" data-num="gpu_commit">f4de7e6</span>) and stops if data, code or settings differ from the plan.</p>
+              </div>
+            </li>
+            <li>
+              <span class="step-idx">6</span>
+              <div>
+                <p class="step-title">Build tables, plots and README</p>
+                <p class="step-body">Laptop. Writes the result tables, the replay pack, the plots and the README from the run.</p>
+              </div>
+            </li>
+          </ol>
+
+          <pre class="code-block"><code>git clone https://github.com/harshtuned/AstraSentinel.git
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m src.full_run baselines
+# LSTM + CNN: notebooks/02_kaggle_full_run.ipynb
+.\.venv\Scripts\python.exe -m src.full_run report
+.\.venv\Scripts\python.exe -m streamlit run app.py</code></pre>
+          <p class="code-note">Windows PowerShell, as in the <a href="https://github.com/harshtuned/AstraSentinel#reproduce">README</a>.</p>
+        </div>
+
+        <figure class="gif-col">
+          <div class="gif-slot" role="img" aria-label="Dashboard GIF coming soon">Dashboard GIF · coming soon</div>
+          <figcaption class="figcap figcap--stacked" style="margin-top: 14px; font-size: 16px">
+            <span class="figcap-tag">Dashboard</span> &nbsp;A Streamlit app that works in a fresh clone, without the data and without training. It shows the results tables, the failure cases and a row-by-row replay of eight channels, in which an alarm appears only at the row where it is really known.
+          </figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== §10 ABOUT ME AND CONTACT ==================== -->
+  <section id="about" class="band band--heavy" aria-labelledby="h-about">
+    <img class="wm wm--about" src="assets/img/watermark_satellite_earth.png" alt="" aria-hidden="true" width="1100" height="501" loading="lazy">
+    <div class="wrap about-layout">
+      <div class="about-copy">
+        <p class="section-num">§10</p>
+        <h2 class="section-title" id="h-about">About me</h2>
+        <p class="section-lead">I'm Harsh Gautam, a third-year B.Tech student in AI and Machine Learning at BIT Mesra, Patna campus.</p>
+        <p class="section-lead">I'm looking for a <strong>summer 2027 research internship</strong> at an ISRO, DRDO or CSIR lab, and later an MS or PhD.</p>
+      </div>
+
+      <div class="contact-list">
+        <div class="contact-row contact-row--placeholder">
+          <span class="contact-row-label">EMAIL</span>
+          <span class="contact-row-val">[your email]</span>
+        </div>
+        <div class="contact-row contact-row--placeholder">
+          <span class="contact-row-label">RÉSUMÉ</span>
+          <span class="contact-row-val">[résumé link] · PDF</span>
+        </div>
+        <a class="contact-row" href="https://github.com/harshtuned/AstraSentinel">
+          <span class="contact-row-label">CODE</span>
+          <span class="contact-row-val">github.com/harshtuned/AstraSentinel</span>
+        </a>
+      </div>
+    </div>
+  </section>
+  </main>
+
+  <!-- ==================== §11 CREDITS ==================== -->
+  <footer id="credits" class="site-footer" aria-labelledby="h-credits">
+    <div class="wrap">
+      <p class="section-num">§11</p>
+      <h2 class="footer-title" id="h-credits">Credits and licences</h2>
+      <div class="credits-grid">
+        <div>
+          <p class="credits-head">Data, labels, dynamic threshold, reference run</p>
+          <p>NASA JPL's <a href="https://github.com/khundman/telemanom">telemanom</a>. Copyright (c) 2018, California Institute of Technology ("Caltech"). U.S. Government sponsorship acknowledged. Its licence text stands next to the ported code in the repo.</p>
+        </div>
+        <div>
+          <p class="credits-head">Papers</p>
+          <p>Hundman et al., <a href="https://arxiv.org/abs/1802.04431"><em>Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding</em></a>, KDD 2018.<br>Kim et al., <a href="https://arxiv.org/abs/2109.05257"><em>Towards a Rigorous Evaluation of Time-series Anomaly Detection</em></a>, AAAI 2022.<br><a href="https://arxiv.org/abs/2009.13807">Wu and Keogh</a> on flaws in anomaly benchmarks.</p>
+        </div>
+        <div>
+          <p class="credits-head">This project's code</p>
+          <p><a href="https://github.com/harshtuned/AstraSentinel/blob/main/LICENSE">BSD-3-Clause</a>, Copyright (c) 2026, Harsh Gautam. The ported threshold code and the copied results file stay under Caltech's notice and licence. Fonts: Source Serif 4 and IBM Plex Mono (SIL OFL 1.1).</p>
+        </div>
+      </div>
+      <p class="footer-disclaimer">Not affiliated with or endorsed by NASA, JPL or Caltech. ISRO, DRDO and CSIR are named only as places I'm applying to.</p>
+      <p class="footer-colophon">Plain HTML and CSS · hosted on GitHub Pages</p>
+    </div>
+  </footer>
+
+  <script src="data/numbers.js"></script>
+  <script src="assets/js/charts.js"></script>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>
+
