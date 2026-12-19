@@ -23,7 +23,7 @@ python scripts/build_numbers.py
 python scripts/build_numbers.py --check
 ```
 
-`build_numbers.py` reads the repo's `results/` files (read-only), writes `data/numbers.js`, and updates every `[data-num]` element in `index.html`. `--check` exits with a non-zero status if anything in `data/numbers.js` or `index.html` differs from the result files.
+`build_numbers.py` reads the repo's `results/` and `config.yaml` files (read-only), writes `data/numbers.js`, and updates every `[data-num]` element, bar width, and templated meta/ARIA attribute in `index.html`. `--check` exits with a non-zero status if anything in `data/numbers.js` or `index.html` differs from the repo files.
 
 ## Licences
 

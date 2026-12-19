@@ -17,8 +17,7 @@
   .nav-phone,
   .wm,
   .results-controls,
-  .scroll-hint,
-  .gif-slot {
+  .scroll-hint {
     display: none !important;
   }
 

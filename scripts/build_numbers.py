@@ -27,7 +27,7 @@ NO_CHECK = "dynamic, no sensor check"
 NASA_THRESHOLD = "telemanom dynamic (published)"
 
 METHOD_LABELS = {
-    "nasa_reference": "NASA telemanom, published",
+    "nasa_reference": "NASA telemanom (its own threshold)",
     "lstm": "LSTM forecaster",
     "cnn": "1D-CNN autoencoder",
     "last_value": "Last value (sanity)",
@@ -37,8 +37,10 @@ METHOD_LABELS = {
 }
 
 SUMMARY_ORDER = [
-    ("nasa_reference", NASA_THRESHOLD, "nasa", "NASA telemanom, published", "(reference)"),
-    ("lstm", "dynamic", "lstm_dyn", "LSTM forecaster, dynamic", "(mine, best)"),
+    ("nasa_reference", NASA_THRESHOLD, "nasa", "NASA telemanom (its own threshold)", "(reference)"),
+    ("lstm", NO_CHECK, "lstm_nc", "LSTM forecaster, dynamic (no sensor check)", ""),
+    ("lstm", "dynamic", "lstm_dyn", "LSTM forecaster, dynamic", "(mine)"),
+    ("last_value", NO_CHECK, "lv_nc", "Last value (sanity), dynamic (no sensor check)", ""),
     ("cnn", "dynamic", "cnn_dyn", "1D-CNN autoencoder, dynamic", ""),
     ("last_value", "dynamic", "lv_dyn", "Last value (sanity), dynamic", ""),
     ("pca", "dynamic", "pca_dyn", "PCA, dynamic", ""),
@@ -170,7 +172,7 @@ def collect_numbers(repo: Path) -> dict:
     for group, gsuffix in (("all", "81"), ("without_other_scaling", "70")):
         g_rows = [(ln, r) for ln, r in p7_sum if r["group"] == group]
 
-        # 7-row default summary view (matches design Table 1)
+        # 9-row default summary view (Table 2, both 81-channel and 70-channel groups)
         summary_list = []
         for method, thr, slug, title, note in SUMMARY_ORDER:
             stat = "mean of 20 seeds" if method == "random" else "value"
@@ -197,7 +199,7 @@ def collect_numbers(repo: Path) -> dict:
                 "title": title,
                 "note": note,
                 "isReference": method == "nasa_reference",
-                "isBest": method == "lstm",
+                "isBest": method == "lstm" and thr == "dynamic",
                 "isMuted": method == "random",
                 "f1": fmt_float(f1_v, 3),
                 "f1Value": round(f1_v, 6),
@@ -272,11 +274,10 @@ def collect_numbers(repo: Path) -> dict:
                     })
             tables[f"full_{gsuffix}_{thr_kind}"] = full_list
 
-    # Additional 81-ch summary metrics used in prose (static LSTM, no-check LSTM & last value, random std)
+    # Additional 81-ch summary metrics used in prose (static LSTM & last value, CNN no-check, random std)
     for method, thr, slug in (
         ("lstm", "static", "lstm_st"),
-        ("lstm", NO_CHECK, "lstm_nc"),
-        ("last_value", NO_CHECK, "lv_nc"),
+        ("last_value", "static", "lv_st"),
     ):
         ln, r = find_one(p7_sum, group="all", method=method, threshold=thr, stat="value")
         src = f"results/phase7_summary.csv:L{ln}"
@@ -288,6 +289,24 @@ def collect_numbers(repo: Path) -> dict:
         put(f"{slug}_row_f1", fmt_float(float(r["row_f1"]), 3), f"{src} (row_f1)")
         if method == "lstm" and thr == "static":
             put("lstm_st_flooded_n", str(len(r["flooded_channels"].split())), f"{src} (count flooded_channels)")
+
+    # CNN without sensor check (summed across 81 channels from phase7_per_channel.csv, same as make_readme.py)
+    cnn_nc_rows = [r for _, r in p7_pc if r["method"] == "cnn" and r["threshold"] == NO_CHECK]
+    if len(cnn_nc_rows) != len(lstm_chans):
+        raise ValueError(f"Expected {len(lstm_chans)} CNN no-check rows, found {len(cnn_nc_rows)}")
+    c_tp = sum(int(r["tp"]) for r in cnn_nc_rows)
+    c_fp = sum(int(r["fp"]) for r in cnn_nc_rows)
+    c_fn = sum(int(r["fn"]) for r in cnn_nc_rows)
+    c_rtp = sum(int(r["row_tp"]) for r in cnn_nc_rows)
+    c_rfp = sum(int(r["row_fp"]) for r in cnn_nc_rows)
+    c_rfn = sum(int(r["row_fn"]) for r in cnn_nc_rows)
+    c_rsc = sum(int(r["rows_scored"]) for r in cnn_nc_rows)
+    c_f1 = (2.0 * c_tp) / (2.0 * c_tp + c_fp + c_fn)
+    c_rf1 = (2.0 * c_rtp) / (2.0 * c_rtp + c_rfp + c_rfn)
+    c_ap = 100.0 * (c_rtp + c_rfp) / c_rsc
+    put("cnn_nc_f1", fmt_float(c_f1, 3), "results/phase7_per_channel.csv (sum cnn/dynamic, no sensor check -> event F1)")
+    put("cnn_nc_alarm_1dp", f"{c_ap:.1f}%", "results/phase7_per_channel.csv (sum cnn/dynamic, no sensor check -> alarm_pct)")
+    put("cnn_nc_row_f1", fmt_float(c_rf1, 3), "results/phase7_per_channel.csv (sum cnn/dynamic, no sensor check -> row F1)")
 
     ln_rnd_std, r_rnd_std = find_one(p7_sum, group="all", method="random", threshold="static", stat="std of 20 seeds")
     put("rnd_st_row_f1_std", fmt_float(float(r_rnd_std["row_f1"]), 3), f"results/phase7_summary.csv:L{ln_rnd_std} (row_f1)")
@@ -402,7 +421,37 @@ def collect_numbers(repo: Path) -> dict:
         raise ValueError("torch== version not found in requirements.txt")
     put("laptop_torch", laptop_torch[1], f"requirements.txt:L{laptop_torch[0]} (torch)")
 
-    return {"values": values, "bars": bars, "tables": tables, "sources": sources}
+    # Meta descriptions and hidden ARIA labels built from repo counts/settings
+    attrs: dict[str, str] = {
+        "meta_desc": (
+            f"Four models, two thresholds, and a strict evaluation without point adjustment on "
+            f"{values['channels_all']} channels of NASA SMAP and MSL spacecraft telemetry."
+        ),
+        "meta_og_desc": (
+            f"Four models, two thresholds, and a strict evaluation without point adjustment on "
+            f"{values['channels_all']} channels of NASA SMAP and MSL spacecraft telemetry."
+        ),
+        "meta_tw_desc": (
+            f"Four models, two thresholds, and a strict evaluation without point adjustment on "
+            f"{values['channels_all']} NASA telemetry channels."
+        ),
+        "diagram_desktop_label": (
+            f"Pipeline flow: Training file splits by time into Fit (first {values['cfg_fit_pct']}) and "
+            f"Validation (last {values['cfg_val_pct']}); Fit trains four models (Isolation Forest, PCA, LSTM, CNN); "
+            f"two sanity checks (last value and random) need no training; models and sanity checks score every row of "
+            f"the Test file; Validation sets the Static threshold ({values['cfg_static_pct']} percentile) while test "
+            f"scores also feed the Dynamic threshold; both produce Alarms; Alarms and Labels enter event-level and "
+            f"row-level Scores."
+        ),
+        "diagram_phone_label": (
+            f"Vertical pipeline diagram: Training file splits by time ({values['cfg_fit_pct']} fit, "
+            f"{values['cfg_val_pct']} validation); Fit trains four models while two sanity checks need no training; "
+            f"Test file is scored per row; Static ({values['cfg_static_pct']} percentile of validation) and Dynamic "
+            f"thresholds raise Alarms; Alarms and Labels enter event and row-level Scores."
+        ),
+    }
+
+    return {"values": values, "bars": bars, "attrs": attrs, "tables": tables, "sources": sources}
 
 
 DATA_NUM_RE = re.compile(r'(<([a-zA-Z0-9]+)\b[^>]*\bdata-num="([^"]+)"[^>]*>)(.*?)(</\2>)', re.DOTALL)
@@ -420,6 +469,7 @@ def render_numbers_js(payload: dict) -> str:
 def update_html(html: str, payload: dict) -> tuple[str, list[str]]:
     values = payload["values"]
     bars = payload["bars"]
+    attrs = payload["attrs"]
     seen: list[str] = []
 
     def repl_num(m: re.Match) -> str:
@@ -440,6 +490,19 @@ def update_html(html: str, payload: dict) -> tuple[str, list[str]]:
         return re.sub(r'style="width:\s*[^"]+"', f'style="width: {bars[key]:g}%"', tag)
 
     out = re.sub(r'<div\b[^>]*\bdata-bar="[^"]+"[^>]*>', repl_bar_tag, out)
+
+    # Sync <meta content="..."> and hidden aria-label="..." attributes tagged with data-num-tpl="key"
+    def repl_tpl_tag(m: re.Match) -> str:
+        tag = m.group(0)
+        key = re.search(r'\bdata-num-tpl="([^"]+)"', tag).group(1)
+        if key not in attrs:
+            raise KeyError(f'Unknown data-num-tpl key in index.html: "{key}"')
+        val = attrs[key]
+        if tag.startswith("<meta"):
+            return re.sub(r'content="[^"]*"', lambda _: f'content="{val}"', tag, count=1)
+        return re.sub(r'aria-label="[^"]*"', lambda _: f'aria-label="{val}"', tag, count=1)
+
+    out = re.sub(r'<(?:meta|svg)\b[^>]*\bdata-num-tpl="[^"]+"[^>]*>', repl_tpl_tag, out)
     return out, seen
 
 
@@ -476,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
                 if ov != nv:
                     diffs.append(f'index.html data-num="{ok}": has {ov!r}, expected {nv!r}')
             if not any("index.html" in d for d in diffs):
-                diffs.append("index.html bar widths differ from the repo's result files")
+                diffs.append("index.html bar widths or templated meta/ARIA attributes differ from the repo's result files")
         if diffs:
             for d in diffs:
                 print("MISMATCH:", d, file=sys.stderr)
