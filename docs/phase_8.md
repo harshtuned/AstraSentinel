@@ -35,7 +35,7 @@ Checked by experiment on all eight channels and five detectors, 2590 windows: ch
 
 ## Choices worth knowing
 
-- **Scores are rounded to float32** to keep the files small. They equal the full run's scores after the same rounding, bit for bit. The alarms come from the original scores. This matters on D-14, where 360 Isolation Forest scores and 1202 PCA scores equal the static threshold exactly: rounding only the scores would move some of them over it.
+- **Scores are rounded to float32** to keep the files small. They equal the full run's scores after the same rounding, bit for bit. The alarms come from the original scores. This matters on D-14, where 360 Isolation Forest scores and 1202 PCA scores equal the static threshold exactly, and on E-13, where 2 Isolation Forest scores do: rounding only the scores would move them over it.
 - **The smoothed score is stored too**, because the dynamic threshold is compared with it and not with the raw score. Its first 250 values are an average of the first 500, so the replay shows them only from row 749 on.
 - **Labels are drawn from the start.** They are for the viewer. No detector uses them.
 - **A whole-file result appears only at the last row**, because it needs the labels of rows that have not arrived yet.
