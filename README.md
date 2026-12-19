@@ -401,6 +401,6 @@ It works in a fresh clone, without the data and without training. It shows the r
 
 - **Data, labels, the dynamic threshold and the reference run:** NASA JPL's [telemanom](https://github.com/khundman/telemanom). Copyright (c) 2018, California Institute of Technology ("Caltech"). U.S. Government sponsorship acknowledged. Its licence text stands next to the ported code in [src/thresholding.py](src/thresholding.py) and next to the copied results file in [tests/fixtures](tests/fixtures/telemanom_LICENSE.txt).
 - **Papers:** Hundman et al., [Detecting Spacecraft Anomalies Using LSTMs and Nonparametric Dynamic Thresholding](https://arxiv.org/abs/1802.04431), KDD 2018. Kim et al., [Towards a Rigorous Evaluation of Time-series Anomaly Detection](https://arxiv.org/abs/2109.05257), AAAI 2022.
-- **This repo's own code** has no licence yet.
+- **This repo's own code:** [BSD-3-Clause](LICENSE), Copyright (c) 2026, HARSH GAUTAM. The ported threshold code and the copied results file stay under Caltech's notice and licence.
 
 This project is not affiliated with NASA, JPL or Caltech, and not endorsed by them.

@@ -59,7 +59,9 @@ Loss curves and more channels were left out. They are in `results/figures/` and 
 - Each of the 25 guards was switched off, one at a time, and a test noticed every time. Before that, the scripts and the README were broken in 26 other ways. The tests caught 25. The one they missed was a guard without a test, and 10 more guards had none either. Now all have one.
 - Every web link in the README answers. The largest file in the repo is the first notebook, 1.8 MB.
 
-**Not checked:** how GitHub itself shows the page and the diagram, the installation from an empty Python environment, and the download from Kaggle. The dashboard GIF is not recorded, and the repo's own code has no licence yet.
+**Not checked:** how GitHub itself shows the page and the diagram, the installation from an empty Python environment, and the download from Kaggle. The dashboard GIF is not recorded yet.
+
+**Licence:** the repo's own code is under BSD-3-Clause ([LICENSE](../LICENSE)). Telemanom's licence has the same three conditions, and part of the code is ported from it, so one set of conditions holds for the whole repo. Telemanom's own notice stays next to the ported code.
 
 ## Small corrections to Phase 8
 

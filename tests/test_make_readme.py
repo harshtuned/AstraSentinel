@@ -279,7 +279,8 @@ def test_an_event_f1_never_stands_without_the_rows_under_alarm(text):
 # config.yaml, and the data facts with the label file, in the two tests below.
 ALLOWED = {
     "names": [r"1D-CNN", r"\bT4\b", r"\bF1\b", r"\b[A-Z]-\d{1,2}\b", r"Column 0", r"bf 0 or 1|flags, 0 or 1",
-              r"2018-05-19_15\.00\.10", r"phase\d_", r"phase_\d", r"Python 3\.11", r"0[12]_(?:eda|kaggle)\w*"],
+              r"2018-05-19_15\.00\.10", r"phase\d_", r"phase_\d", r"Python 3\.11", r"0[12]_(?:eda|kaggle)\w*",
+              r"BSD-3-Clause", r"Copyright \(c\) 2026"],
     "papers": [r"KDD 2018", r"AAAI 2022", r"Copyright \(c\) 2018"],
     "settings": [r"the 250 rows before it", r"250 rows, ending with it", r"row 250", r"95% of the variance",
                  r"into 32 numbers", r"first 80%", r"last 20%", r"20 seeds", r"99th percentile", r"at most 10 rows",
@@ -477,8 +478,10 @@ def test_known_weak_points_are_named(text):
         assert words in decisions, words
     assert "a label played a part" in decisions and "one exception to admit" in text.split("\n## Data\n")[0]
     for words in ("T-10 has data but no labels", "merged into one event", "No point adjustment",
-                  'California Institute of Technology ("Caltech")'):
+                  'California Institute of Technology ("Caltech")', "[BSD-3-Clause](LICENSE)"):
         assert words in text, words
+    licence = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+    assert licence.startswith("BSD 3-Clause License\n\nCopyright (c) 2026, HARSH GAUTAM\n")
 
 
 def test_the_gpu_run_is_the_recorded_one(parts):
