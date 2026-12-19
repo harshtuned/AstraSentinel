@@ -58,7 +58,7 @@ def copy(tmp_path):
     for name in ("README.md", "config.yaml"):
         shutil.copy(REPO_ROOT / name, tmp_path / name)
     (tmp_path / "results" / "full_run").mkdir(parents=True)
-    for name in (*(f"{t}.csv" for t in mr.TABLES), "full_run/run_info.json"):
+    for name in (*(f"{t}.csv" for t in mr.TABLES), "phase7_table.md", "full_run/run_info.json"):
         shutil.copy(REPO_ROOT / "results" / name, tmp_path / "results" / name)
     return tmp_path
 
@@ -236,6 +236,8 @@ WRONG = [
      "the false alarm is gone without the errors at the jumps"),
     ("limits", lambda res: res["phase7_starters_twice"][1].update(full_run_tp=6),
      "both runs of the LSTM find the same number of starter events"),
+    ("limits", lambda res: res["run_info"][0].update(torch="2.15.0+cu130"),
+     "Kaggle and the laptop had these two PyTorch versions"),
     ("limits", lambda res: res["phase7_starters_rescored"][0].update(static_alarms_changed=1),
      "scoring again on a CPU changes no alarm"),
     ("limits", lambda res: res["phase6_lookahead"][0].update(later_max_rows_ahead=70),
@@ -489,3 +491,8 @@ def test_the_gpu_run_is_the_recorded_one(parts):
     seconds = sum(float(r["train_seconds"]) for r in read_csv(REPO_ROOT, "phase7_training_summary.csv"))
     for words in (session["gpu"], session["commit"][:7], f"{len(session['models'])} models", f"{seconds / 3600:.2f} hours"):
         assert words in parts["gpu_run"]
+    kaggle = session["torch"].split("+")[0]
+    versions = f"({kaggle} on Kaggle, 2.15.0 on the laptop)"
+    assert versions in parts["limits"] and versions in (REPO_ROOT / "results/phase7_table.md").read_text(encoding="utf-8")
+    again = read_csv(REPO_ROOT, "phase7_starters_rescored.csv")
+    assert f"{len(again)} finished Kaggle models, scored again on the CPU" in parts["limits"]

@@ -41,7 +41,7 @@ NASA_THRESHOLD = "telemanom dynamic (published)"
 CASE_F1 = "event_f1"  # a measure of the failure-case file: event F1 of one channel alone
 SPANS = "test_sensor_spans_minus1_to_1"  # column of the per-channel file: scaled the way NASA describes it
 EXAMPLE = "A-4"  # the channel of the plot with both thresholds
-GIF = "docs/img/dashboard.gif"  # a recording of the dashboard, made by hand; shown once it exists
+GIF = "docs/img/dashboard.gif"  # a recording of the dashboard, recorded locally; shown once it exists
 GIF_MAX_BYTES = 3_000_000
 
 Row = dict[str, object]
@@ -52,9 +52,13 @@ Results = dict[str, list[Row]]
 
 
 def read_results(results_dir: Path) -> Results:
-    """The result files by name, plus run_info: one row per session of the GPU run."""
+    """The result files by name, plus run_info (one row per session of the GPU run) and the PyTorch versions."""
     res = {name: read_rows(results_dir / f"{name}.csv") for name in TABLES}
     res["run_info"] = json.loads((results_dir / "full_run" / "run_info.json").read_text(encoding="utf-8"))
+    table = (results_dir / "phase7_table.md").read_text(encoding="utf-8")
+    # Unpacking stops the script unless the table names the two versions exactly once.
+    ((kaggle, laptop),) = re.findall(r"PyTorch version \((\S+) on Kaggle, (\S+) on the laptop\)", table)
+    res["torch_versions"] = [{"kaggle": kaggle, "laptop": laptop}]
     return res
 
 
@@ -369,6 +373,9 @@ def limits(res: Results) -> str:
     runs = pick(twice, method="lstm", threshold="dynamic")
     laptop, kaggle = ({k.removeprefix(f"{side}_"): v for k, v in runs.items()} for side in ("laptop", "full_run"))
     claim(laptop["tp"] == kaggle["tp"], "both runs of the LSTM find the same number of starter events")
+    ((session,), (torch,)) = (res[k] for k in ("run_info", "torch_versions"))
+    claim(torch["kaggle"] == session["torch"].split("+")[0] != torch["laptop"],
+          "Kaggle and the laptop had these two PyTorch versions")
     kinds = ("static_alarms", "dynamic_alarms", "dynamic_no_check_alarms")
     claim(not any(r[f"{k}_changed"] for r in again for k in kinds), "scoring again on a CPU changes no alarm")
     never = sum(r["rows_never_decided_at_start"] + r["rows_never_decided_near_end"] for r in look)
@@ -385,11 +392,13 @@ def limits(res: Results) -> str:
         f"LSTM finds {laptop['tp']} of {laptop['tp'] + laptop['fn']} events in both, with {laptop['alarm_pct']:.1f}% "
         f"and {kaggle['alarm_pct']:.1f}% of rows under alarm, but row F1 is {r3(laptop['row_f1'])} in one and "
         f"{r3(kaggle['row_f1'])} in the other.",
-        "- **The GPU results are not bit-reproducible.** The laptop trains on its CPU, with another PyTorch version. "
+        "- **The GPU results are not bit-reproducible.** The laptop trains on its CPU, with another PyTorch version "
+        f"({torch['kaggle']} on Kaggle, {torch['laptop']} on the laptop). "
         f"Between it and Kaggle, the LSTM's test scores moved by {min(moved['lstm']):.1f}% to "
         f"{max(moved['lstm']):.1f}% on average per starter channel, and the CNN's by up to {max(moved['cnn']):.1f}%. "
-        "Two complete GPU runs were never compared. Scoring is stable: ten finished Kaggle models, scored again on the "
-        f"CPU, differ by at most {max(r['test_max_difference'] for r in again):.1e}, and none of their "
+        "Two complete GPU runs were never compared. Scoring is stable: "
+        f"{count(len(again), 'finished Kaggle model')}, scored again on the CPU, differ by at most "
+        f"{max(r['test_max_difference'] for r in again):.1e}, and none of their "
         f"{sum(r[k] for r in again for k in kinds)} alarms changed.",
         f"- **The dynamic threshold is late.** It decides in batches, so an alarm is known up to {late.pop()} rows "
         f"after its row, and up to {max(r['first_window_max_rows_ahead'] for r in look):,} rows after it in the first "

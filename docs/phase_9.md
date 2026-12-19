@@ -43,20 +43,20 @@ Loss curves and more channels were left out. They are in `results/figures/` and 
 
 ## Tests
 
-`tests/test_make_readme.py` (57 tests):
+`tests/test_make_readme.py` (58 tests):
 
 - Running the script again changes nothing. A number that was edited is put right.
 - Every table cell equals its cell in `phase7_summary.csv`. The test has its own list of columns.
 - Every number outside the generated parts and code blocks is on a list of settings and data facts. The settings are compared with `config.yaml`, the data facts with the label file. The script's own sentences must not hold a number either.
-- Each of the 25 guarded statements has a wrong result that makes it untrue. The script must stop with exactly that statement.
+- Each of the 26 guarded statements has a wrong result that makes it untrue. The script must stop with exactly that statement.
 - Every relative link, anchor and image exists. The images are PNG files under 300 KB. The recording is shown as soon as the file exists, and one over 3 MB is an error.
 - The plots draw the numbers of the results files.
 
 **Also checked:**
 
-- All 612 tests pass. In a fresh clone with the data copied in, 604 pass and 8 are skipped, because they compare with scores that are too large for the repo.
+- All 613 tests pass. In a fresh clone with the data copied in, 605 pass and 8 are skipped, because they compare with scores that are too large for the repo.
 - Steps 4 and 6 of the README were followed in another fresh clone, with the models of the Kaggle run. Every table, the replay files, the plots and the README came out with the same content as the committed ones.
-- Each of the 25 guards was switched off, one at a time, and a test noticed every time. Before that, the scripts and the README were broken in 26 other ways. The tests caught 25. The one they missed was a guard without a test, and 10 more guards had none either. Now all have one.
+- Each of the 26 guards was switched off, one at a time, and a test noticed every time. Before that, the scripts and the README were broken in 26 other ways. The tests caught 25. The one they missed was a guard without a test, and 10 more guards had none either. Now all have one.
 - Every web link in the README answers. The largest file in the repo is the first notebook, 1.8 MB.
 
 **Not checked:** how GitHub itself shows the page and the diagram, the installation from an empty Python environment, and the download from Kaggle. The dashboard GIF is not recorded yet.
