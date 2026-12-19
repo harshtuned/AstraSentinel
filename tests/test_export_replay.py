@@ -115,7 +115,9 @@ def test_every_array_has_one_value_per_scored_row(packs, labels, chan):
 
 @pytest.mark.parametrize("chan", CHANNELS)
 def test_replay_scores_are_the_scores_of_the_full_run(cfg, packs, chan):
-    """Equal to the last bit, after rounding to float32. The sensor too, without any rounding."""
+    """Equal to the last bit, after rounding the full run's scores to float32.
+
+    The sensor is rounded to float32 in the same way. The next test checks it."""
     if not cfg["outputs"]["scores_dir"].is_dir():
         pytest.skip("the full run's scores are too large for the repo, so a fresh clone does not have them")
     for method in SAVED_METHODS:

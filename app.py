@@ -197,7 +197,7 @@ def alarms_at(pack: dict[str, np.ndarray], method: str, threshold: str, cursor: 
     shown = known(pack[f"{method}_{threshold}_alarm_known_at"], cursor)
     out = []
     for (start, end), at in zip(pack[f"{method}_{threshold}_ranges"], pack[f"{method}_{threshold}_known_at"]):
-        if at <= cursor:
+        if 0 <= at <= cursor:  # -1 means never known, as in known()
             rows = np.flatnonzero(shown[start - first : end - first + 1])
             out.append({"First row": int(start), "Last row known so far": int(start + rows[-1]),
                         "Known at row": int(at), "Delay in rows": int(at - start)})

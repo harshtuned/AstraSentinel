@@ -266,6 +266,13 @@ def test_a_static_alarm_grows_only_with_the_rows_that_have_arrived(packs):
                 assert all(a["Delay in rows"] == 0 for a in shown)
 
 
+def test_an_alarm_that_is_never_known_is_never_shown():
+    """-1 means "never known" for a whole alarm too, not "known before the first row"."""
+    pack = {"window": np.array(W), "pca_static_ranges": np.array([[250, 251], [253, 254]]),
+            "pca_static_known_at": np.array([-1, 253]), "pca_static_alarm_known_at": np.array([-1, -1, -1, 253, 254])}
+    assert [a["First row"] for a in app.alarms_at(pack, "pca", "static", 254)] == [253]
+
+
 def drawn(ax):
     """(x, y) of every line with data, without the gaps."""
     out = []
