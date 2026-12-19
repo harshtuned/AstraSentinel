@@ -1,6 +1,9 @@
-"""Tests for scripts/failure_cases.py: the rule that picks the three failures, on made-up alarms."""
+"""Tests for scripts/failure_cases.py: the rule that picks the three failures, and what is measured on them.
+
+They use made-up alarms and scores."""
 
 import csv
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,12 +11,14 @@ import pytest
 from scripts.failure_cases import (
     FIELDS,
     METHOD,
+    alarm_without,
     check_against_report,
     errors_around_jumps,
     normal_rows_under_alarm,
     pick_cases,
 )
 from src.dataset import ChannelLabels, Event
+from src.thresholding import dynamic_ranges, dynamic_settings
 from src.utils import load_config
 
 
@@ -115,3 +120,49 @@ def test_the_saved_cases_agree_with_the_report():
         assert f[name] == f[f"{name}_on_jump"] + f[f"{name}_just_before"] + f[f"{name}_elsewhere"]
     for case in chan:
         assert value[case, "static_threshold"] == float(report["static", chan[case]]["threshold_value"])
+
+
+# ---------------------------------------------------------------- what if some scores had been ordinary?
+
+
+@pytest.fixture(scope="module")
+def burst():
+    """3000 low scores with one burst, the alarm it raises, and a sensor that keeps the sensor check on."""
+    cfg = load_config()
+    n, window = 3000, cfg["data"]["window"]
+    rng = np.random.default_rng(0)
+    test = 0.1 + 0.01 * rng.random(n)
+    is_burst = np.zeros(n, dtype=bool)
+    is_burst[2300:2340] = True
+    test[is_burst] = 1.0
+    sensor = rng.uniform(-1, 1, n)
+    inp = SimpleNamespace(window=window, labels={"X": ChannelLabels("X", "SMAP", n + window, ())},
+                          sensor=lambda chan: {"X": sensor}[chan])
+    result = dynamic_ranges(test, dynamic_settings(cfg), first_row=window, n_rows=n + window, sensor=sensor)
+    (alarm,) = result.ranges
+    assert alarm[0] - window <= 2300 and 2340 <= alarm[1] - window  # the burst is what raises it
+    return cfg, inp, test, is_burst, alarm, result
+
+
+def test_without_the_scores_that_cause_it_the_alarm_is_gone(burst):
+    cfg, inp, test, is_burst, alarm, result = burst
+    peak, still = alarm_without(cfg, inp, "X", test, is_burst, alarm)
+    assert still == 0
+    assert 0.1 < peak < 0.11  # only ordinary scores are left
+    assert result.smoothed.max() > 0.4  # before that the peak was far higher
+
+
+def test_leaving_out_other_scores_keeps_the_alarm(burst):
+    cfg, inp, test, is_burst, alarm, result = burst
+    after = np.zeros(len(test), dtype=bool)
+    after[alarm[1] - inp.window + 1 :] = True
+    for left_out in (np.zeros(len(test), dtype=bool), after):  # nothing, or only scores after the alarm
+        peak, still = alarm_without(cfg, inp, "X", test, left_out, alarm)
+        assert still == 1
+        assert peak == result.smoothed.max()  # smoothing looks back only, so later scores cannot change it
+
+
+def test_only_alarms_that_touch_the_range_are_counted(burst):
+    cfg, inp, test, is_burst, alarm, _ = burst
+    peak, still = alarm_without(cfg, inp, "X", test, np.zeros(len(test), dtype=bool), (1000, 1100))
+    assert still == 0 and peak < 0.11  # the alarm is elsewhere, and so is its peak

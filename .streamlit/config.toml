@@ -1,0 +1,8 @@
+[theme]
+base = "light"  # the plots have a white background
+
+[browser]
+gatherUsageStats = false
+
+[server]
+showEmailPrompt = false
